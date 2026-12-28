@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Minimize2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Crown, Minimize2, Music, Sparkles } from 'lucide-react';
 import {
+  APP_CONFIG,
   MAIN_ROOM_CODE,
   MAX_FRIENDS_PER_ROOM,
   MAX_PLAYERS_PER_ROOM,
+  type DjAction,
+  type GiftOpenedEvent,
   type LobbyStatus,
+  type PartyEmote,
   type PlayerRole,
   type RoomSnapshot,
 } from '@shared/index.ts';
@@ -15,8 +19,16 @@ import {
   RoomPausedOverlay,
 } from './components/GameHud.tsx';
 import { JoinScreen } from './components/JoinScreen.tsx';
-import { VirtualJoystick } from './components/VirtualJoystick.tsx';
+import { MobileControls } from './components/MobileControls.tsx';
+import {
+  DjModal,
+  GiftComposeModal,
+  GiftInboxModal,
+  GiftRevealModal,
+} from './components/PartyModals.tsx';
+import type { AudioSettings } from './game/AudioEngine.ts';
 import { GameController } from './game/GameController.ts';
+import { computeInteractionEligibility } from './game/interactionHelpers.ts';
 import type { NetworkConnectionState } from './game/NetworkClient.ts';
 import { useFullscreen } from './hooks/useFullscreen.ts';
 
@@ -24,6 +36,13 @@ interface ActiveSessionView {
   roomCode: string;
   playerId: string;
   role: PlayerRole;
+}
+
+interface BannerToast {
+  id: number;
+  title: string;
+  subtitle?: string;
+  tone: 'gold' | 'cake' | 'gift' | 'fun';
 }
 
 const DEFAULT_LOBBY_STATUS: LobbyStatus = {
@@ -35,6 +54,20 @@ const DEFAULT_LOBBY_STATUS: LobbyStatus = {
   maxFriends: MAX_FRIENDS_PER_ROOM,
   phase: 'active',
 };
+
+const TOAST_TONES: Record<BannerToast['tone'], string> = {
+  gold: 'border-[#f2c14e] bg-[#362411]/95 text-[#fff2c7]',
+  cake: 'border-[#f29bb0] bg-[#3b1d26]/95 text-[#ffe6ee]',
+  gift: 'border-[#c48ad1] bg-[#2e1c38]/95 text-[#f7e6ff]',
+  fun: 'border-[#ff9bb3] bg-[#401b29]/95 text-[#fff0f4]',
+};
+
+function isBirthdayBoyInviteRoute(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  return /^\/kunu+\/?$/i.test(window.location.pathname);
+}
 
 function detectTouchOrMobile(): boolean {
   if (typeof window === 'undefined') {
@@ -50,6 +83,7 @@ function detectTouchOrMobile(): boolean {
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const controllerRef = useRef<GameController | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { isFullscreen, toggleFullscreen } = useFullscreen();
 
   const [connectionState, setConnectionState] = useState<NetworkConnectionState>('connecting');
@@ -62,6 +96,34 @@ export function App() {
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() => detectTouchOrMobile());
   const [playersDrawerOpen, setPlayersDrawerOpen] = useState(false);
 
+  const [activeModal, setActiveModal] = useState<'none' | 'dj' | 'gift_compose' | 'gift_inbox'>('none');
+  const [revealedGift, setRevealedGift] = useState<GiftOpenedEvent | null>(null);
+  const [bannerToast, setBannerToast] = useState<BannerToast | null>(null);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>({
+    musicVolume: 0.65,
+    sfxVolume: 0.75,
+    muted: false,
+  });
+
+  const [isKunuRoute] = useState<boolean>(() => isBirthdayBoyInviteRoute());
+  const kunuAutoJoinAttemptedRef = useRef(false);
+  const [kunuJoining, setKunuJoining] = useState<boolean>(() => isBirthdayBoyInviteRoute());
+  const [showBirthdayWelcome, setShowBirthdayWelcome] = useState(false);
+
+  const showToast = useCallback(
+    (toast: { title: string; subtitle?: string; tone: 'gold' | 'cake' | 'gift' | 'fun' }) => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      setBannerToast({ ...toast, id: Date.now() });
+      toastTimerRef.current = setTimeout(() => {
+        setBannerToast(null);
+      }, 3400);
+    },
+    [],
+  );
+
   useEffect(() => {
     const controller = new GameController({
       onConnectionChange: (state) => setConnectionState(state),
@@ -71,6 +133,8 @@ export function App() {
         setSession(nextSession);
         if (!nextSession) {
           setPlayersDrawerOpen(false);
+          setActiveModal('none');
+          setRevealedGift(null);
         }
       },
       onEventNotice: (message) => setNotice(message),
@@ -79,20 +143,31 @@ export function App() {
         setExternalError(error.message);
       },
       onRttUpdate: (rtt) => setRttMs(rtt),
+      onOpenDjModal: () => setActiveModal('dj'),
+      onOpenGiftComposeModal: () => setActiveModal('gift_compose'),
+      onOpenGiftInboxModal: () => setActiveModal('gift_inbox'),
+      onGiftRevealed: (event) => setRevealedGift(event),
+      onBannerToast: (toast) => showToast(toast),
+      onAutoplayBlockedChange: (blocked) => setAutoplayBlocked(blocked),
+      onAudioSettingsChange: (settings) => setAudioSettings(settings),
     });
 
     controllerRef.current = controller;
+    setAudioSettings(controller.getAudioSettings());
     if (canvasRef.current) {
       controller.attachCanvas(canvasRef.current);
     }
 
     return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
       controller.dispose();
       controllerRef.current = null;
     };
-  }, []);
+  }, [showToast]);
 
-  // Automatically enable joystick when rotating/resizing into a mobile layout.
+  // Automatically enable touch controls when rotating/resizing into a mobile layout.
   useEffect(() => {
     const onResize = () => {
       if (detectTouchOrMobile()) {
@@ -100,8 +175,56 @@ export function App() {
       }
     };
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
   }, []);
+
+  // Close active modal on Escape for desktop convenience.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setRevealedGift(null);
+        setActiveModal('none');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Auto-join /kunu visitors directly as the Birthday Boy named Kunnu
+  useEffect(() => {
+    if (!isKunuRoute || session !== null || kunuAutoJoinAttemptedRef.current) {
+      return;
+    }
+    if (connectionState !== 'connected') {
+      return;
+    }
+    kunuAutoJoinAttemptedRef.current = true;
+    const controller = controllerRef.current;
+    if (!controller) {
+      setKunuJoining(false);
+      return;
+    }
+
+    void (async () => {
+      setKunuJoining(true);
+      const result = await controller.enterMainRoom(APP_CONFIG.birthdayBoyName, 'birthday_boy');
+      setKunuJoining(false);
+      if (result.ok) {
+        setShowBirthdayWelcome(true);
+        controller.triggerCelebrationBurst();
+      } else {
+        setExternalError(
+          result.error.code === 'ROLE_TAKEN'
+            ? `The Birthday Boy (${APP_CONFIG.birthdayBoyName}) is already in the room! You can join as a Friend below.`
+            : result.error.message,
+        );
+      }
+    })();
+  }, [isKunuRoute, connectionState, session]);
 
   const handleEnterRoom = async (
     playerName: string,
@@ -123,6 +246,9 @@ export function App() {
     setNotice(null);
     setExternalError(null);
     setPlayersDrawerOpen(false);
+    setActiveModal('none');
+    setRevealedGift(null);
+    setShowBirthdayWelcome(false);
     await controllerRef.current?.leaveRoom();
   };
 
@@ -130,7 +256,33 @@ export function App() {
     controllerRef.current?.setTouchMovement(x, y);
   }, []);
 
+  const handleCakeAimChange = useCallback((aim: { x: number; y: number } | null) => {
+    controllerRef.current?.setCakeAim(aim);
+  }, []);
+
+  const handleThrowCake = useCallback((aimX?: number, aimY?: number) => {
+    void controllerRef.current?.throwCakeBall(aimX, aimY);
+  }, []);
+
+  const handleDjControl = useCallback((action: DjAction) => {
+    void controllerRef.current?.controlDj(action);
+  }, []);
+
+  const handleSendEmote = useCallback((emote: PartyEmote) => {
+    void controllerRef.current?.sendEmote(emote);
+  }, []);
+
+  const handleUpdateAudioSettings = useCallback((partial: Partial<AudioSettings>) => {
+    controllerRef.current?.updateAudioSettings(partial);
+  }, []);
+
   const isInGame = session !== null && snapshot !== null;
+  const isBirthdayBoy = session?.role === 'birthday_boy';
+
+  const eligibility = useMemo(
+    () => computeInteractionEligibility(snapshot, session?.playerId ?? null),
+    [snapshot, session?.playerId],
+  );
 
   return (
     <div
@@ -141,14 +293,19 @@ export function App() {
       {isInGame && !isFullscreen && (
         <GameHeader
           snapshot={snapshot}
+          localPlayerId={session.playerId}
           connectionState={connectionState}
           rttMs={rttMs}
           isFullscreen={isFullscreen}
           showTouchControls={showTouchControls}
           playersDrawerOpen={playersDrawerOpen}
+          audioMuted={audioSettings.muted}
           onToggleFullscreen={() => void toggleFullscreen()}
           onToggleTouchControls={() => setShowTouchControls((prev) => !prev)}
           onTogglePlayersDrawer={() => setPlayersDrawerOpen((prev) => !prev)}
+          onOpenDjModal={() => setActiveModal('dj')}
+          onOpenGiftModal={() => setActiveModal(isBirthdayBoy ? 'gift_inbox' : 'gift_compose')}
+          onSendEmote={handleSendEmote}
           onLeaveRoom={() => void handleLeaveRoom()}
         />
       )}
@@ -162,7 +319,24 @@ export function App() {
             aria-label="Birthday Party Room game world"
           />
 
-          {!isInGame && (
+          {!isInGame && kunuJoining && (
+            <div
+              className="absolute inset-0 flex items-center justify-center bg-[#1b120e]/85 p-6 backdrop-blur-sm"
+              data-testid="kunu-loading-screen"
+            >
+              <div className="rpg-panel max-w-sm rounded-xl border-2 border-[#f2c14e] bg-[#2a1a12]/95 px-6 py-7 text-center">
+                <Crown className="mx-auto mb-3 h-10 w-10 animate-bounce text-[#f2c14e]" aria-hidden="true" />
+                <h1 className="font-display text-base font-bold text-[#ffe6a3]">
+                  Welcome, {APP_CONFIG.birthdayBoyName}!
+                </h1>
+                <p className="mt-2 text-xs text-[#e6cfba]">
+                  Rolling out the carpet for the Birthday Boy...
+                </p>
+              </div>
+            </div>
+          )}
+
+          {!isInGame && !kunuJoining && (
             <div className="absolute inset-0">
               <JoinScreen
                 connectionState={connectionState}
@@ -176,24 +350,106 @@ export function App() {
             </div>
           )}
 
+          {/* Minimal exit fullscreen control (keeps fullscreen view completely clean) */}
           {isInGame && isFullscreen && (
             <button
               type="button"
               onClick={() => void toggleFullscreen()}
               data-testid="btn-exit-fullscreen"
               aria-label="Exit fullscreen"
-              className="absolute top-3 right-3 z-20 inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#8f6142]/60 bg-[#1f130d]/65 text-[#f2e2ce] backdrop-blur-[2px] transition-colors hover:border-[#e6b355] hover:bg-[#261812]/90 focus-visible:outline-2 focus-visible:outline-[#f2c14e]"
+              className="absolute top-3 right-3 z-30 inline-flex h-10 w-10 items-center justify-center rounded-md border border-[#8f6142]/65 bg-[#1f130d]/65 text-[#f2e2ce] backdrop-blur-[2px] transition-colors hover:border-[#e6b355] hover:bg-[#261812]/90 focus-visible:outline-2 focus-visible:outline-[#f2c14e]"
+              style={{ marginTop: 'env(safe-area-inset-top)', marginRight: 'env(safe-area-inset-right)' }}
             >
               <Minimize2 className="h-4 w-4" aria-hidden="true" />
             </button>
           )}
 
+          {/* Subtle autoplay-blocked prompt when music is active */}
+          {isInGame && autoplayBlocked && activeModal === 'none' && (
+            <button
+              type="button"
+              onClick={() => controllerRef.current?.unlockAudio()}
+              data-testid="btn-autoplay-unlock"
+              className="absolute top-3 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[#f2c14e] bg-[#362210]/92 px-3.5 py-1.5 text-xs font-semibold text-[#ffe8a3] shadow-lg backdrop-blur-sm"
+            >
+              <Music className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Tap for party music</span>
+            </button>
+          )}
+
+          {/* Brief celebration / action toast */}
+          {isInGame && bannerToast && (
+            <div
+              key={bannerToast.id}
+              role="status"
+              data-testid="banner-toast"
+              className={`rpg-panel pointer-events-none absolute top-14 left-1/2 z-30 w-[min(90vw,340px)] -translate-x-1/2 rounded-lg border px-4 py-2.5 text-center backdrop-blur-sm ${TOAST_TONES[bannerToast.tone]}`}
+            >
+              <div className="font-display text-xs font-bold tracking-wide">{bannerToast.title}</div>
+              {bannerToast.subtitle && (
+                <div className="mt-0.5 text-xs opacity-90">{bannerToast.subtitle}</div>
+              )}
+            </div>
+          )}
+
           {isInGame && showTouchControls && (
-            <div className="pointer-events-none absolute bottom-4 left-4 z-20 pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] sm:bottom-6 sm:left-6">
-              <VirtualJoystick
-                disabled={snapshot.phase !== 'active'}
-                onChange={handleJoystickChange}
-              />
+            <MobileControls
+              disabled={snapshot.phase !== 'active'}
+              eligibility={eligibility}
+              isBirthdayBoy={isBirthdayBoy}
+              onJoystickChange={handleJoystickChange}
+              onCakeAimChange={handleCakeAimChange}
+              onThrowCake={handleThrowCake}
+              onPopBalloon={() => void controllerRef.current?.popNearestBalloon()}
+              onOpenDj={() => setActiveModal('dj')}
+              onOpenGift={() => setActiveModal(isBirthdayBoy ? 'gift_inbox' : 'gift_compose')}
+              onUnlockCake={() => void controllerRef.current?.unlockCake()}
+              onCutCake={() => void controllerRef.current?.cutCake()}
+              onTakeSlice={() => void controllerRef.current?.pickupSlice()}
+              onFeed={() => void controllerRef.current?.feedNearest()}
+              onSmear={() => void controllerRef.current?.smearBirthdayBoy()}
+              onSendEmote={handleSendEmote}
+            />
+          )}
+
+          {/* Special Birthday Boy welcome banner for /kunu */}
+          {isInGame && showBirthdayWelcome && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Happy Birthday ${APP_CONFIG.birthdayBoyName}`}
+              data-testid="birthday-welcome-banner"
+              className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+            >
+              <div className="rpg-panel relative w-full max-w-md overflow-hidden rounded-2xl border-2 border-[#f2c14e] bg-gradient-to-b from-[#3d2316] via-[#2b1812] to-[#21130e] p-6 text-center shadow-[0_0_50px_rgba(242,193,78,0.35)]">
+                <div className="mx-auto mb-3 flex h-16 w-16 items-center justify-center rounded-full border-2 border-[#ffe28a] bg-[#693f14] shadow-[0_0_24px_rgba(242,193,78,0.45)]">
+                  <Crown className="h-9 w-9 text-[#ffe28a]" aria-hidden="true" />
+                </div>
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-[#f2c14e]/70 bg-[#4c2e12] px-3 py-1 text-[11px] font-semibold tracking-wider text-[#ffe7a3] uppercase">
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Birthday Boy</span>
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                </div>
+                <h1 className="font-display mt-3 text-xl font-bold tracking-wide text-[#fff0c2] sm:text-2xl">
+                  Happy Birthday, {APP_CONFIG.birthdayBoyName}!
+                </h1>
+                <p className="mt-2.5 text-sm leading-relaxed text-[#ecd8c4]">
+                  Welcome to your party room! Pop balloons to find the golden key, unlock and cut your cake, dance at the DJ booth, and open secret gifts from your friends.
+                </p>
+                <button
+                  type="button"
+                  data-testid="btn-start-birthday-party"
+                  onClick={() => {
+                    controllerRef.current?.unlockAudio();
+                    controllerRef.current?.triggerCelebrationBurst();
+                    setShowBirthdayWelcome(false);
+                  }}
+                  className="font-display mt-5 inline-flex h-12 items-center justify-center gap-2 rounded-xl border-2 border-[#ffe7a3] bg-[#c98722] px-7 text-sm font-bold text-[#1f1208] shadow-lg transition-transform hover:bg-[#e09d32] active:scale-95"
+                >
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
+                  <span>Let&apos;s Party!</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -220,6 +476,50 @@ export function App() {
           />
         )}
       </div>
+
+      {/* Gameplay modals */}
+      {isInGame && activeModal === 'dj' && (
+        <DjModal
+          djState={snapshot.dj}
+          nearDj={eligibility.nearDj}
+          audioSettings={audioSettings}
+          autoplayBlocked={autoplayBlocked}
+          onControl={handleDjControl}
+          onUpdateAudioSettings={handleUpdateAudioSettings}
+          onUnlockAudio={() => controllerRef.current?.unlockAudio()}
+          onClose={() => setActiveModal('none')}
+        />
+      )}
+
+      {isInGame && activeModal === 'gift_compose' && (
+        <GiftComposeModal
+          onSend={async (msg) =>
+            controllerRef.current
+              ? controllerRef.current.sendGift(msg)
+              : { ok: false, message: 'Not connected.' }
+          }
+          onClose={() => setActiveModal('none')}
+        />
+      )}
+
+      {isInGame && activeModal === 'gift_inbox' && (
+        <GiftInboxModal
+          gifts={snapshot.gifts}
+          onOpenGift={async (giftId) =>
+            controllerRef.current
+              ? controllerRef.current.openGift(giftId)
+              : { ok: false, message: 'Not connected.' }
+          }
+          onClose={() => setActiveModal('none')}
+        />
+      )}
+
+      {revealedGift && (
+        <GiftRevealModal
+          event={revealedGift}
+          onClose={() => setRevealedGift(null)}
+        />
+      )}
     </div>
   );
 }

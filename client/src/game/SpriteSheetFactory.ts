@@ -467,6 +467,43 @@ export function buildStaticWorldCanvas(): HTMLCanvasElement {
     }
   }
 
+  // 7. Festive "HAPPY BIRTHDAY" pixel banner centered above the north hearth
+  const bannerW = 248;
+  const bannerH = 26;
+  const bannerX = Math.floor((WORLD_WIDTH - bannerW) * 0.5);
+  const bannerY = 12;
+  ctx.fillStyle = '#3b2116';
+  ctx.fillRect(bannerX - 4, bannerY - 2, bannerW + 8, bannerH + 4);
+  ctx.fillStyle = '#b93f3b';
+  ctx.fillRect(bannerX, bannerY, bannerW, bannerH);
+  ctx.fillStyle = '#f2c14e';
+  ctx.fillRect(bannerX, bannerY, bannerW, 2);
+  ctx.fillRect(bannerX, bannerY + bannerH - 2, bannerW, 2);
+  ctx.font = '700 13px "Silkscreen", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff3cf';
+  ctx.fillText('HAPPY BIRTHDAY', WORLD_WIDTH * 0.5, bannerY + bannerH * 0.5 + 1);
+
+  // Subtle floor corner plaques so all 5 party zones are readable at a glance
+  ctx.font = '700 10px "Silkscreen", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const labels: Array<{ x: number; y: number; text: string; bg: string; fg: string }> = [
+    { x: 226, y: 306, text: 'DJ CORNER', bg: 'rgba(30, 18, 44, 0.72)', fg: '#e5cffc' },
+    { x: 1336, y: 142, text: 'BALLOON AREA', bg: 'rgba(58, 28, 40, 0.72)', fg: '#ffdfec' },
+    { x: 800, y: 572, text: 'CAKE AREA', bg: 'rgba(72, 26, 24, 0.72)', fg: '#ffe5a3' },
+    { x: 242, y: 722, text: 'SOCIAL AREA', bg: 'rgba(28, 52, 46, 0.72)', fg: '#d4f2ea' },
+    { x: 1360, y: 856, text: 'GIFT CORNER', bg: 'rgba(32, 44, 56, 0.72)', fg: '#ffe7b3' },
+  ];
+  for (const label of labels) {
+    const tw = Math.ceil(ctx.measureText(label.text).width + 14);
+    ctx.fillStyle = label.bg;
+    ctx.fillRect(Math.round(label.x - tw * 0.5), label.y - 8, tw, 16);
+    ctx.fillStyle = label.fg;
+    ctx.fillText(label.text, label.x, label.y + 0.5);
+  }
+
   return canvas;
 }
 
@@ -976,6 +1013,138 @@ export function drawFurnitureProp(ctx: CanvasRenderingContext2D, prop: Furniture
       ctx.fillStyle = '#c49650';
       ctx.fillRect(x + 2, y + 22, 28, 3);
       ctx.fillRect(x + 6, y + 2, 20, 3);
+      break;
+    }
+
+    case 'dj_booth': {
+      // Dark console cabinet base
+      ctx.fillStyle = '#1f162b';
+      ctx.fillRect(x, y + 10, width, height - 10);
+      ctx.fillStyle = '#332447';
+      ctx.fillRect(x + 4, y + 22, width - 8, height - 26);
+      // Glowing front neon accent bar
+      ctx.fillStyle = '#b45df0';
+      ctx.fillRect(x + 8, y + height - 18, width - 16, 4);
+      ctx.fillStyle = '#4ad1c8';
+      ctx.fillRect(x + 8, y + height - 12, width - 16, 2);
+      // Tabletop deck
+      ctx.fillStyle = '#463360';
+      ctx.fillRect(x - 2, y + 4, width + 4, 20);
+      ctx.fillStyle = '#251c33';
+      ctx.fillRect(x + 8, y + 6, width - 16, 16);
+      // Left & right vinyl decks (spinning needles/highlights animated in Renderer)
+      ctx.fillStyle = '#16111e';
+      ctx.fillRect(x + 14, y + 8, 32, 12);
+      ctx.fillRect(x + width - 46, y + 8, 32, 12);
+      ctx.fillStyle = '#6c5a8a';
+      ctx.fillRect(x + 24, y + 11, 12, 6);
+      ctx.fillRect(x + width - 36, y + 11, 12, 6);
+      // Center mixer sliders
+      ctx.fillStyle = '#3b2e4e';
+      ctx.fillRect(x + 54, y + 7, width - 108, 14);
+      for (let i = 0; i < 4; i++) {
+        ctx.fillStyle = '#9aa0b8';
+        ctx.fillRect(x + 60 + i * 6, y + 9, 2, 10);
+        ctx.fillStyle = i % 2 === 0 ? '#4ae3d4' : '#f2c14e';
+        ctx.fillRect(x + 59 + i * 6, y + 11 + (i % 2) * 3, 4, 2);
+      }
+      break;
+    }
+
+    case 'speaker': {
+      ctx.fillStyle = '#1d1624';
+      ctx.fillRect(x, y, width, height);
+      ctx.fillStyle = '#32263e';
+      ctx.fillRect(x + 3, y + 3, width - 6, height - 6);
+      // Woofer & tweeter rings
+      ctx.fillStyle = '#17121c';
+      ctx.fillRect(x + 7, y + 10, width - 14, 16);
+      ctx.fillRect(x + 6, y + 32, width - 12, 24);
+      ctx.fillStyle = '#4e3f63';
+      ctx.fillRect(x + 11, y + 14, width - 22, 8);
+      ctx.fillRect(x + 10, y + 36, width - 20, 16);
+      ctx.fillStyle = '#b45df0';
+      ctx.fillRect(x + 14, y + 40, width - 28, 8);
+      break;
+    }
+
+    case 'cake_table': {
+      // Pedestal feet
+      ctx.fillStyle = '#3d2216';
+      ctx.fillRect(x + 14, y + height - 16, 14, 16);
+      ctx.fillRect(x + width - 28, y + height - 16, 14, 16);
+      // Draped royal cream & gold tablecloth
+      ctx.fillStyle = '#4d2b1c';
+      ctx.fillRect(x, y, width, height - 12);
+      ctx.fillStyle = '#fff5e4';
+      ctx.fillRect(x + 2, y + 2, width - 4, height - 18);
+      ctx.fillStyle = '#e6d2b3';
+      ctx.fillRect(x + 2, y + height - 22, width - 4, 12);
+      ctx.fillStyle = '#d9483b';
+      ctx.fillRect(x + 6, y + height - 24, width - 12, 4);
+      ctx.fillStyle = '#e6b355';
+      for (let gx = x + 6; gx < x + width - 10; gx += 12) {
+        ctx.fillRect(gx, y + height - 13, 6, 3);
+      }
+      // Silver cake stand base (cake tiers, padlock & slices rendered dynamically in Renderer)
+      ctx.fillStyle = '#b8bec7';
+      ctx.fillRect(x + 32, y + 28, width - 64, 18);
+      ctx.fillStyle = '#dce2ea';
+      ctx.fillRect(x + 36, y + 26, width - 72, 14);
+      break;
+    }
+
+    case 'gift_table': {
+      ctx.fillStyle = '#3d2216';
+      ctx.fillRect(x + 12, y + height - 16, 12, 16);
+      ctx.fillRect(x + width - 24, y + height - 16, 12, 16);
+      // Deep slate-blue festive tablecloth with gold hem
+      ctx.fillStyle = '#24303d';
+      ctx.fillRect(x, y + 4, width, height - 16);
+      ctx.fillStyle = '#364d63';
+      ctx.fillRect(x + 2, y + 6, width - 4, height - 22);
+      ctx.fillStyle = '#e6b355';
+      ctx.fillRect(x + 2, y + height - 20, width - 4, 4);
+      // Table runner
+      ctx.fillStyle = '#9c3e44';
+      ctx.fillRect(x + 24, y + 12, width - 48, 22);
+      ctx.fillStyle = '#e6b355';
+      ctx.fillRect(x + 24, y + 12, width - 48, 2);
+      ctx.fillRect(x + 24, y + 32, width - 48, 2);
+      // Decorative corner gift box props
+      ctx.fillStyle = '#e06b6b';
+      ctx.fillRect(x + 10, y - 4, 24, 22);
+      ctx.fillStyle = '#f5d273';
+      ctx.fillRect(x + 20, y - 4, 4, 22);
+      ctx.fillRect(x + 10, y + 5, 24, 4);
+      ctx.fillStyle = '#4ea89b';
+      ctx.fillRect(x + width - 36, y - 2, 24, 20);
+      ctx.fillStyle = '#fff0c7';
+      ctx.fillRect(x + width - 26, y - 2, 4, 20);
+      ctx.fillRect(x + width - 36, y + 6, 24, 4);
+      break;
+    }
+
+    case 'present_pile': {
+      const c1 = prop.variant === 1 ? '#7d5ba6' : '#d9584f';
+      const c2 = prop.variant === 1 ? '#e0a94f' : '#3f8f63';
+      const r1 = prop.variant === 1 ? '#f5d273' : '#fff0d4';
+      // Back box
+      ctx.fillStyle = c1;
+      ctx.fillRect(x + 4, y + 8, 28, 30);
+      ctx.fillStyle = r1;
+      ctx.fillRect(x + 16, y + 8, 4, 30);
+      ctx.fillRect(x + 4, y + 20, 28, 4);
+      // Front box
+      ctx.fillStyle = c2;
+      ctx.fillRect(x + 26, y + 16, 30, 26);
+      ctx.fillStyle = r1;
+      ctx.fillRect(x + 39, y + 16, 4, 26);
+      ctx.fillRect(x + 26, y + 26, 30, 4);
+      // Bow tops
+      ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(x + 13, y + 4, 10, 4);
+      ctx.fillRect(x + 36, y + 12, 10, 4);
       break;
     }
   }

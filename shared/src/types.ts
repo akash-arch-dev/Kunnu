@@ -1,3 +1,5 @@
+import type { PartyEmote } from './constants.ts';
+
 export type PlayerRole = 'birthday_boy' | 'friend';
 
 export type FacingDirection = 'up' | 'down' | 'left' | 'right';
@@ -21,8 +23,8 @@ export interface Rect {
 }
 
 /**
- * Extensible inventory item type so later versions can add
- * keys, cake slices, gifts, and party props without altering Player.
+ * Extensible inventory item type so keys, cake slices, gifts, and party props
+ * live cleanly inside Player without changing core player structure.
  */
 export type InventoryItemCategory = 'key' | 'food' | 'gift' | 'prop' | 'misc';
 
@@ -98,6 +100,236 @@ export interface PlayerSnapshot {
   lastProcessedInputSeq: number;
 }
 
+// === DJ SYSTEM ===
+
+export type DjAction = 'play' | 'pause' | 'next';
+
+export interface DjState {
+  trackIndex: number;
+  isPlaying: boolean;
+  /** Server ms timestamp when the current playback segment started/resumed. */
+  startedAtServerTime: number | null;
+  /** Track elapsed position (ms) when paused or at the moment startedAtServerTime began. */
+  pausedPositionMs: number;
+  /** Monotonic state revision for ordered client sync. */
+  revision: number;
+  updatedBy: string | null;
+}
+
+export interface DjControlPayload {
+  action: DjAction;
+  eventId?: string;
+}
+
+// === BALLOON SYSTEM ===
+
+export interface BalloonPublic {
+  id: string;
+  index: number;
+  position: Vec2;
+  color: string;
+  popped: boolean;
+  poppedByPlayerId: string | null;
+  poppedAt: number | null;
+}
+
+export interface BalloonStateSnapshot {
+  items: BalloonPublic[];
+  keyDiscovered: boolean;
+  keyPendingForBirthdayBoy: boolean;
+  keyHolderId: string | null;
+}
+
+export interface BalloonPopPayload {
+  balloonId: string;
+  eventId?: string;
+}
+
+export interface BalloonPoppedEvent {
+  roomCode: string;
+  balloonId: string;
+  index: number;
+  position: Vec2;
+  color: string;
+  poppedByPlayerId: string;
+  poppedByName: string;
+  containedKey: boolean;
+  keyHolderId: string | null;
+  keyPendingForBirthdayBoy: boolean;
+  balloons: BalloonStateSnapshot;
+  timestamp: number;
+}
+
+// === CAKE SYSTEM ===
+
+export type CakeLockState = 'locked' | 'unlocked';
+export type CakeSliceStatus = 'available' | 'held' | 'consumed';
+
+export interface CakeSlice {
+  id: string;
+  index: number;
+  status: CakeSliceStatus;
+  holderId: string | null;
+  consumedById: string | null;
+  interactionKind: 'feed' | 'smear' | null;
+}
+
+export interface CakeStateSnapshot {
+  lockState: CakeLockState;
+  isCut: boolean;
+  unlockedAt: number | null;
+  cutAt: number | null;
+  slices: CakeSlice[];
+}
+
+export interface CakeActionPayload {
+  eventId?: string;
+}
+
+export interface CakePickupSlicePayload {
+  sliceId?: string;
+  eventId?: string;
+}
+
+export interface CakeFeedPayload {
+  targetPlayerId?: string;
+  eventId?: string;
+}
+
+export interface CakeSmearPayload {
+  eventId?: string;
+}
+
+export interface CakeUnlockedEvent {
+  roomCode: string;
+  unlockedById: string;
+  unlockedByName: string;
+  cake: CakeStateSnapshot;
+  timestamp: number;
+}
+
+export interface CakeCutEvent {
+  roomCode: string;
+  cutById: string;
+  cutByName: string;
+  cake: CakeStateSnapshot;
+  timestamp: number;
+}
+
+export interface CakeSlicePickedEvent {
+  roomCode: string;
+  sliceId: string;
+  playerId: string;
+  playerName: string;
+  cake: CakeStateSnapshot;
+  timestamp: number;
+}
+
+export interface CakeFedEvent {
+  roomCode: string;
+  sliceId: string;
+  fromPlayerId: string;
+  fromPlayerName: string;
+  toPlayerId: string;
+  toPlayerName: string;
+  cake: CakeStateSnapshot;
+  timestamp: number;
+}
+
+export interface CakeSmearedEvent {
+  roomCode: string;
+  sliceId: string;
+  fromPlayerId: string;
+  fromPlayerName: string;
+  targetPlayerId: string;
+  targetPlayerName: string;
+  durationMs: number;
+  cake: CakeStateSnapshot;
+  timestamp: number;
+}
+
+// === CAKE-BALL PROJECTILES ===
+
+export interface CakeBallSnapshot {
+  id: string;
+  ownerId: string;
+  position: Vec2;
+  velocity: Vec2;
+  radius: number;
+}
+
+export interface CakeThrowPayload {
+  aimX?: number;
+  aimY?: number;
+  eventId?: string;
+}
+
+export interface CakeBallHitEvent {
+  roomCode: string;
+  projectileId: string;
+  attackerId: string;
+  attackerName: string;
+  targetId: string;
+  targetName: string;
+  position: Vec2;
+  durationMs: number;
+  timestamp: number;
+}
+
+// === GIFT SYSTEM ===
+
+/** Public gift summary. Message is omitted until the gift is opened by Birthday Boy. */
+export interface GiftSummary {
+  id: string;
+  senderId: string;
+  senderName: string;
+  createdAt: number;
+  opened: boolean;
+  openedAt: number | null;
+  /** Only populated once opened === true. Never leaked before opening. */
+  message?: string;
+}
+
+export interface GiftSendPayload {
+  message: string;
+  eventId?: string;
+}
+
+export interface GiftOpenPayload {
+  giftId: string;
+  eventId?: string;
+}
+
+export interface GiftOpenedEvent {
+  roomCode: string;
+  gift: Required<Pick<GiftSummary, 'id' | 'senderId' | 'senderName' | 'createdAt' | 'opened' | 'openedAt' | 'message'>>;
+  openedById: string;
+  timestamp: number;
+}
+
+// === EMOTES & FINALE ===
+
+export interface EmoteSendPayload {
+  emote: PartyEmote;
+  eventId?: string;
+}
+
+export interface EmoteBroadcastEvent {
+  roomCode: string;
+  playerId: string;
+  playerName: string;
+  emote: PartyEmote;
+  timestamp: number;
+}
+
+export interface PartyFinaleEvent {
+  roomCode: string;
+  triggeredAt: number;
+  reason: string;
+}
+
+// === ROOM SNAPSHOT ===
+
 export interface RoomSnapshot {
   code: string;
   phase: RoomPhase;
@@ -106,6 +338,12 @@ export interface RoomSnapshot {
   tick: number;
   serverTime: number;
   players: PlayerSnapshot[];
+  dj: DjState;
+  balloons: BalloonStateSnapshot;
+  cake: CakeStateSnapshot;
+  gifts: GiftSummary[];
+  projectiles: CakeBallSnapshot[];
+  finaleTriggeredAt: number | null;
 }
 
 export type GameEvent =
@@ -147,6 +385,77 @@ export type GameEvent =
       type: 'room:resumed';
       roomCode: string;
       timestamp: number;
+    }
+  | {
+      type: 'dj:updated';
+      roomCode: string;
+      trackIndex: number;
+      isPlaying: boolean;
+      timestamp: number;
+    }
+  | {
+      type: 'balloon:popped';
+      roomCode: string;
+      playerName: string;
+      containedKey: boolean;
+      timestamp: number;
+    }
+  | {
+      type: 'cake:unlocked';
+      roomCode: string;
+      playerName: string;
+      timestamp: number;
+    }
+  | {
+      type: 'cake:cut';
+      roomCode: string;
+      playerName: string;
+      timestamp: number;
+    }
+  | {
+      type: 'cake:slice_picked';
+      roomCode: string;
+      playerName: string;
+      timestamp: number;
+    }
+  | {
+      type: 'cake:fed';
+      roomCode: string;
+      fromName: string;
+      toName: string;
+      timestamp: number;
+    }
+  | {
+      type: 'cake:smeared';
+      roomCode: string;
+      fromName: string;
+      toName: string;
+      timestamp: number;
+    }
+  | {
+      type: 'cake:hit';
+      roomCode: string;
+      fromName: string;
+      toName: string;
+      timestamp: number;
+    }
+  | {
+      type: 'gift:received';
+      roomCode: string;
+      senderName: string;
+      timestamp: number;
+    }
+  | {
+      type: 'gift:opened';
+      roomCode: string;
+      senderName: string;
+      timestamp: number;
+    }
+  | {
+      type: 'party:finale';
+      roomCode: string;
+      reason: string;
+      timestamp: number;
     };
 
 export type RoomErrorCode =
@@ -159,6 +468,15 @@ export type RoomErrorCode =
   | 'SESSION_EXPIRED'
   | 'ALREADY_IN_ROOM'
   | 'RATE_LIMITED'
+  | 'COOLDOWN'
+  | 'OUT_OF_RANGE'
+  | 'UNAUTHORIZED_ROLE'
+  | 'MISSING_KEY'
+  | 'MISSING_SLICE'
+  | 'INVALID_STATE'
+  | 'NOT_FOUND'
+  | 'ALREADY_DONE'
+  | 'ROOM_PAUSED'
   | 'INTERNAL_ERROR';
 
 export interface CreateRoomPayload {
@@ -219,6 +537,19 @@ export interface ServerToClientEvents {
   'game:event': (event: GameEvent) => void;
   'room:error': (error: RoomErrorData) => void;
   'server:pong': (payload: { clientSentAt: number; serverTime: number }) => void;
+  'dj:state': (state: DjState) => void;
+  'balloon:popped': (event: BalloonPoppedEvent) => void;
+  'cake:state': (state: CakeStateSnapshot) => void;
+  'cake:unlocked': (event: CakeUnlockedEvent) => void;
+  'cake:cut_result': (event: CakeCutEvent) => void;
+  'cake:slice_picked': (event: CakeSlicePickedEvent) => void;
+  'cake:fed': (event: CakeFedEvent) => void;
+  'cake:smeared': (event: CakeSmearedEvent) => void;
+  'cake:ball_hit': (event: CakeBallHitEvent) => void;
+  'gift:received': (gift: GiftSummary) => void;
+  'gift:opened': (event: GiftOpenedEvent) => void;
+  'emote:broadcast': (event: EmoteBroadcastEvent) => void;
+  'party:finale': (event: PartyFinaleEvent) => void;
 }
 
 export interface ClientToServerEvents {
@@ -241,4 +572,48 @@ export interface ClientToServerEvents {
   'room:leave': (callback?: (result: LeaveRoomResult) => void) => void;
   'player:input': (payload: PlayerInput) => void;
   'client:ping': (payload: { clientSentAt: number }) => void;
+  'dj:control': (
+    payload: DjControlPayload,
+    callback?: (result: RoomActionResult<DjState>) => void,
+  ) => void;
+  'balloon:pop': (
+    payload: BalloonPopPayload,
+    callback?: (result: RoomActionResult<BalloonPoppedEvent>) => void,
+  ) => void;
+  'cake:unlock': (
+    payload: CakeActionPayload,
+    callback?: (result: RoomActionResult<CakeUnlockedEvent>) => void,
+  ) => void;
+  'cake:cut': (
+    payload: CakeActionPayload,
+    callback?: (result: RoomActionResult<CakeCutEvent>) => void,
+  ) => void;
+  'cake:pickup_slice': (
+    payload: CakePickupSlicePayload,
+    callback?: (result: RoomActionResult<CakeSlicePickedEvent>) => void,
+  ) => void;
+  'cake:feed': (
+    payload: CakeFeedPayload,
+    callback?: (result: RoomActionResult<CakeFedEvent>) => void,
+  ) => void;
+  'cake:smear': (
+    payload: CakeSmearPayload,
+    callback?: (result: RoomActionResult<CakeSmearedEvent>) => void,
+  ) => void;
+  'cake:throw': (
+    payload: CakeThrowPayload,
+    callback?: (result: RoomActionResult<CakeBallSnapshot>) => void,
+  ) => void;
+  'gift:send': (
+    payload: GiftSendPayload,
+    callback?: (result: RoomActionResult<GiftSummary>) => void,
+  ) => void;
+  'gift:open': (
+    payload: GiftOpenPayload,
+    callback?: (result: RoomActionResult<GiftOpenedEvent>) => void,
+  ) => void;
+  'emote:send': (
+    payload: EmoteSendPayload,
+    callback?: (result: RoomActionResult<EmoteBroadcastEvent>) => void,
+  ) => void;
 }

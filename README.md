@@ -1,114 +1,71 @@
-# Birthday Party Room (v0.1)
+# Birthday Party Room — v1.0
 
-Foundation for a private 4-player top-down 2D pixel-art multiplayer birthday party game built with React, HTML5 Canvas 2D, Express, Socket.IO 4.8.4, Zod, and TypeScript.
+A private, 4-player top-down 2D pixel-art multiplayer birthday party game built with HTML5 Canvas 2D, React, TypeScript, Express, Socket.IO 4.8.4, and Zod.
 
-This version implements only the core multiplayer architecture, room lifecycle, pixel-art room environment, 4-direction animated characters, server-authoritative movement, collision, prediction/reconciliation, interpolation, and reconnection handling. Future gameplay mechanics (balloons, gifts, DJ, cake, etc.) are intentionally deferred.
+## Features
 
-## Architecture
+- **Single shared party room (`PARTY1`)** with up to 4 players: **1 Birthday Boy** and up to **3 Friends**. Server generates player IDs and session tokens, pauses gameplay if the Birthday Boy disconnects, and restores exact state within the 30-second reconnect window.
+- **Five decorated pixel-art zones** (1600×960 world with zoomed top-down follow camera):
+  1. **DJ Corner** (upper-left) — Animated DJ booth & speakers with synchronized playback controls.
+  2. **Balloon Area** (upper-right) — 12 floating balloons hiding one server-chosen golden key.
+  3. **Central Cake Area** — Locked two-tier birthday cake unlocked by the golden key, cut once into 4 slices.
+  4. **Social Area** — Banquet table, chairs, and open room for emotes and cake-ball fun.
+  5. **Gift Corner** (lower-right) — Friends wrap private plain-text birthday messages (up to 300 characters); unopened messages stay hidden until the Birthday Boy opens them.
+- **Synchronized DJ Audio** (`AudioEngine.ts`) — First-interaction audio unlock, independent Music/SFX volume sliders, mute toggle, 3 original synthesized Web Audio loops (*Sunset Groove*, *Pixel Confetti*, *Candlelight Jam*), and the uploaded special track (*Birthday Party Anthem*, `/assets/aistudio/muc_c97cecc3.mp3`). Audio buffers are never transmitted over Socket.IO.
+- **Party Gameplay & Finale** — Balloon popping, automatic golden-key delivery (even if the Birthday Boy joins later or reconnects), cake unlocking & slicing, atomic slice pickup, feeding slices to other players, Friend → Birthday Boy frosting smear, server-authoritative cake-ball throwing (`30 Hz` physics), 6 quick emotes, and Birthday Finale confetti shower.
+- **Android & Mobile Optimization** — `100dvh` fullscreen-ready layout with safe-area insets, portrait & landscape support, background-tab delta clamping, optional `navigator.vibrate()` haptics, and `MobileControls.tsx` using **independent Pointer Events (`pointerId`)** with an analog joystick and separate dedicated action buttons (`CAKE`, `POP`, `DJ`, `GIFT`, `UNLOCK`, `CUT`, `TAKE`, `FEED`, `SMEAR`, `EMOTE`).
 
-- **Authoritative Server (`/server`)**: Node.js + Express + Socket.IO 4.8.4 running a 30 Hz fixed-timestep simulation loop and broadcasting dirty room snapshots at 20 Hz. Player IDs and cryptographically random session tokens are generated strictly on the server and verified via constant-time SHA-256 hash comparison.
-- **Shared Core (`/shared`)**: Single source of truth for world dimensions (`1216 × 704`, logical viewport `1200 × 700`, `32 × 32` tiles), furniture colliders, spawn points, deterministic movement/collision math, TypeScript interfaces, Socket.IO typed event contracts, and Zod v4 validation schemas.
-- **Client Engine & UI (`/client`)**:
-  - React renders only menus, forms, and HUD overlays (`JoinScreen`, `GameHeader`, `GameSidebar`, `RoomPausedOverlay`).
-  - A decoupled Canvas 2D engine (`GameController`, `GameLoop`, `Renderer`, `Camera`, `World`, `EntityManager`, `SpriteAnimator`, `InputManager`, `CollisionSystem`, `AssetLoader`, `SpriteSheetFactory`, `NetworkClient`) renders the Y-sorted pixel-art room at the display refresh rate with nearest-neighbor scaling and capped DPR backing buffers.
-  - Local players use immediate client-side prediction with server reconciliation; remote players use snapshot interpolation (~95 ms buffer).
-- **Reconnection & Pause Rules**:
-  - Disconnected players have their slot and state reserved for 30 seconds.
-  - If the **Birthday Boy** disconnects, their role remains reserved (never silently transferred) and room movement pauses until they reconnect or the 30-second window expires.
-  - Empty rooms are automatically cleaned up.
+## Special Birthday Boy Invite Link
+
+Open **`/kunu`** on your deployed URL (e.g. `https://your-app.onrender.com/kunu`) to automatically join as the **Birthday Boy** named **Kunnu**, complete with a confetti celebration and welcome banner.
+
+## Controls
+
+### Desktop
+- **Move**: `WASD` or `Arrow Keys`
+- **Aim & Throw Cake Ball**: Drag on the game canvas to aim with the dotted trajectory line and release to fire (or press `Space` / `F` to throw forward)
+- **Context Interact**: `E` (unlock/cut/take cake, feed, smear, pop balloon, open DJ or Gift modal)
+- **Quick Emotes**: `1`–`6`
+- **Fullscreen**: Top header button (hides header/sidebar in fullscreen for a clean view)
+
+### Mobile (Android Chrome, Firefox, Brave)
+- **Bottom-left Joystick**: Analog 8-direction movement with dead zone.
+- **Bottom-right `CAKE` Aim Joystick**: Drag to aim with the animated dotted trajectory line and release to fire (quick tap throws forward).
+- **Dedicated Buttons**: Contextual `POP`, `DJ`, `GIFT`, `UNLOCK`, `CUT`, `TAKE`, `FEED`, `SMEAR`, and `EMOTE`. Each control tracks its own `pointerId` so moving and aiming work simultaneously.
 
 ## Project Structure
 
-```text
-/
-├── client/                  # React UI and HTML5 Canvas 2D game engine
-│   └── src/
-│       ├── components/      # JoinScreen, GameHud (header, sidebar, pause overlay)
-│       ├── game/            # GameLoop, Renderer, Camera, World, EntityManager, etc.
-│       ├── App.tsx
-│       ├── index.css
-│       └── main.tsx
-├── server/                  # Authoritative multiplayer server
-│   └── src/
-│       ├── httpServer.ts    # Express + HTTP + Socket.IO attachment + /api/health
-│       ├── rateLimiter.ts   # Per-socket sliding-window packet rate limiting
-│       ├── roomManager.ts   # Room lifecycle, roles, tokens, 30s reconnect, sim tick
-│       ├── socketServer.ts  # Typed Socket.IO handlers, Zod validation, 30Hz/20Hz loops
-│       └── index.ts
-├── shared/                  # Shared types, constants, world layout, collision, Zod schemas
-│   └── src/
-│       ├── collision.ts
-│       ├── constants.ts
-│       ├── schemas.ts
-│       ├── types.ts
-│       ├── world.ts
-│       └── index.ts
-├── tests/                   # Vitest unit/integration tests and Playwright E2E tests
-│   ├── e2e/multiplayer.spec.ts
-│   ├── multiplayer.integration.test.ts
-│   ├── roomManager.test.ts
-│   └── shared.test.ts
-├── index.html               # Root HTML entry point
-├── server.ts                # Dev/prod server entry point (port 3000)
-├── vite.config.ts
-├── vitest.config.ts
-└── playwright.config.ts
+```
+/shared/src/      In-code APP_CONFIG, types, constants, world layout, interaction helpers, Zod schemas
+/server/src/      Express + Socket.IO server, RoomManager, and 6 gameplay systems:
+                  InteractionSystem, DjSystem, BalloonSystem, CakeSystem,
+                  ProjectileSystem, GiftSystem
+/client/src/      React UI, Canvas 2D engine, AudioEngine, MobileControls, PartyModals
+/public/assets/   Uploaded audio asset (/assets/aistudio/muc_c97cecc3.mp3)
+/tests/           Vitest unit & multi-client Socket.IO integration tests
 ```
 
-## Installation
+## Scripts
 
-```bash
-npm install
-```
+- `npm run dev` — Start development server (Express + Vite middleware on port `3000`)
+- `npm run build` — Build production client bundle (`/dist`) and server bundle (`/dist-server`)
+- `npm run start` — Start production Node.js server (`node dist-server/server.js --prod`)
+- `npm run test` — Run Vitest unit and integration tests
+- `npm run typecheck` — Strict TypeScript check across workspaces
+- `npm run lint` — Run lint/type validation
 
-## Environment Variables
+## Deployment on Render (Zero Environment Variables)
 
-Copy `.env.example` to `.env` if you want to customize runtime settings:
+All settings live in `shared/src/config.ts` — no environment variables or `.env` files are required:
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `PORT` | `3000` | HTTP and Socket.IO server port. |
-| `CLIENT_ORIGIN` | _(empty / same-origin)_ | Optional comma-separated allowed CORS origins for Socket.IO. |
-| `NODE_ENV` | `development` | Set to `production` when running the compiled build. |
+1. Create a new **Web Service** on Render connected to your repository.
+2. **Build Command**: `npm install && npm run build`
+3. **Start Command**: `npm start`
+4. The server binds to `0.0.0.0:3000` (Render auto-detects the listening port).
+5. Health check endpoint: `GET /api/health`.
+6. Share the root URL with friends and send **`/kunu`** to the Birthday Boy!
 
-## Development
+## Testing & Verification Notes
 
-Starts Express, Socket.IO, and Vite middleware together on port `3000`:
-
-```bash
-npm run dev
-```
-
-## Build & Production Run
-
-Builds the client bundle to `dist/` and bundles the server to `dist-server/server.js`:
-
-```bash
-npm run build
-NODE_ENV=production npm start
-```
-
-## Checks & Tests
-
-```bash
-# Type check all workspaces (shared, server, client)
-npm run typecheck
-
-# Root lint / strict TypeScript check
-npm run lint
-
-# Run Vitest unit and Socket.IO integration tests
-npm test
-
-# Run Playwright E2E tests (requires Chromium installed for Playwright)
-npm run test:e2e
-```
-
-## Manual Multiplayer Testing
-
-1. Run `npm run dev` and open `http://localhost:3000` in **4 separate browser windows or tabs**.
-2. In Tab 1, enter a name (max 16 chars), select **Birthday Boy**, and click **Create Room**. Copy the 6-character room code.
-3. In Tab 2, switch to **Join Room**, enter a name and room code, try selecting **Birthday Boy** to verify duplicate role rejection, then select **Friend** and join.
-4. In Tabs 3 and 4, join the same room code as **Friend**. Verify the room shows `4/4 players` and all four characters appear with distinct colors, name tags, and the Birthday Boy crown.
-5. Move each player with **WASD** or **Arrow keys** and verify smooth 8-direction movement, wall/furniture collision, player separation, and synchronized updates across all tabs.
-6. Close or drop Tab 1's network connection briefly to verify the room pauses with the Birthday Boy role reserved; reconnect within 30 seconds (keeping the same tab session) to verify the room resumes smoothly. Note: session tokens are intentionally held in memory rather than `localStorage`/`sessionStorage`, so transient socket drops auto-reconnect while a full browser reload requires rejoining.
+- Unit and real multi-client Socket.IO integration tests run via `npm test` (Vitest).
+- Interactive Playwright/Chromium browser automation and physical Android device testing are not available in this container environment and should be verified on target devices (Chrome, Firefox, Brave Android) before release.

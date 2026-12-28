@@ -1,7 +1,23 @@
 import {
+  type BalloonPoppedEvent,
+  type CakeBallHitEvent,
+  type CakeBallSnapshot,
+  type CakeCutEvent,
+  type CakeFedEvent,
+  type CakeSlicePickedEvent,
+  type CakeSmearedEvent,
+  type CakeStateSnapshot,
+  type CakeUnlockedEvent,
   type ClientToServerEvents,
+  type DjAction,
+  type DjState,
+  type EmoteBroadcastEvent,
   type GameEvent,
+  type GiftOpenedEvent,
+  type GiftSummary,
   type LobbyStatus,
+  type PartyEmote,
+  type PartyFinaleEvent,
   type PlayerInput,
   type PlayerRole,
   type RoomActionResult,
@@ -33,12 +49,34 @@ export interface NetworkClientListeners {
   onRoomError?: (error: RoomErrorData) => void;
   onSessionRestored?: (data: SessionJoinedData) => void;
   onSessionExpired?: (error: RoomErrorData) => void;
-  onRttUpdate?: (rttMs: number) => void;
+  onRttUpdate?: (rttMs: number, serverOffsetMs: number) => void;
+  onDjState?: (state: DjState) => void;
+  onBalloonPopped?: (event: BalloonPoppedEvent) => void;
+  onCakeState?: (state: CakeStateSnapshot) => void;
+  onCakeUnlocked?: (event: CakeUnlockedEvent) => void;
+  onCakeCut?: (event: CakeCutEvent) => void;
+  onCakeSlicePicked?: (event: CakeSlicePickedEvent) => void;
+  onCakeFed?: (event: CakeFedEvent) => void;
+  onCakeSmeared?: (event: CakeSmearedEvent) => void;
+  onCakeBallHit?: (event: CakeBallHitEvent) => void;
+  onGiftReceived?: (gift: GiftSummary) => void;
+  onGiftOpened?: (event: GiftOpenedEvent) => void;
+  onEmote?: (event: EmoteBroadcastEvent) => void;
+  onFinale?: (event: PartyFinaleEvent) => void;
+}
+
+let actionSeq = 1;
+function makeEventId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${(actionSeq++).toString(36)}`;
+}
+
+function resolveServerUrl(): string | undefined {
+  // Frontend and Socket.IO backend are served from the same origin (Render.com ready).
+  return undefined;
 }
 
 /**
- * Typed Socket.IO 4.8.4 client wrapper. Keeps reconnect session tokens
- * strictly in memory so transient drops auto-rejoin within 30 seconds.
+ * Typed Socket.IO 4.8.4 client wrapper (same-origin, zero environment variables needed).
  */
 export class NetworkClient {
   private socket: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
@@ -65,17 +103,18 @@ export class NetworkClient {
     this.manualDisconnect = false;
     this.setConnectionState('connecting');
 
-    // Start with HTTP long-polling then upgrade to WebSocket so reverse proxies
-    // and mobile webviews never log noisy failed initial WS handshake errors.
-    this.socket = io({
-      transports: ['polling', 'websocket'],
+    const serverUrl = resolveServerUrl();
+    const socketOptions = {
+      transports: ['polling', 'websocket'] as string[],
       autoConnect: true,
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 600,
       reconnectionDelayMax: 3000,
       timeout: 10000,
-    });
+    };
+
+    this.socket = serverUrl ? io(serverUrl, socketOptions) : io(socketOptions);
 
     this.socket.on('connect', () => {
       this.setConnectionState('connected');
@@ -121,32 +160,35 @@ export class NetworkClient {
       this.setConnectionState('reconnecting');
     });
 
-    this.socket.on('room:snapshot', (snapshot) => {
-      this.listeners.onSnapshot?.(snapshot);
-    });
-
-    this.socket.on('lobby:status', (status) => {
-      this.listeners.onLobbyStatus?.(status);
-    });
-
-    this.socket.on('game:event', (event) => {
-      this.listeners.onGameEvent?.(event);
-    });
-
-    this.socket.on('room:error', (error) => {
-      this.listeners.onRoomError?.(error);
-    });
+    this.socket.on('room:snapshot', (snapshot) => this.listeners.onSnapshot?.(snapshot));
+    this.socket.on('lobby:status', (status) => this.listeners.onLobbyStatus?.(status));
+    this.socket.on('game:event', (event) => this.listeners.onGameEvent?.(event));
+    this.socket.on('room:error', (error) => this.listeners.onRoomError?.(error));
+    this.socket.on('dj:state', (state) => this.listeners.onDjState?.(state));
+    this.socket.on('balloon:popped', (event) => this.listeners.onBalloonPopped?.(event));
+    this.socket.on('cake:state', (state) => this.listeners.onCakeState?.(state));
+    this.socket.on('cake:unlocked', (event) => this.listeners.onCakeUnlocked?.(event));
+    this.socket.on('cake:cut_result', (event) => this.listeners.onCakeCut?.(event));
+    this.socket.on('cake:slice_picked', (event) => this.listeners.onCakeSlicePicked?.(event));
+    this.socket.on('cake:fed', (event) => this.listeners.onCakeFed?.(event));
+    this.socket.on('cake:smeared', (event) => this.listeners.onCakeSmeared?.(event));
+    this.socket.on('cake:ball_hit', (event) => this.listeners.onCakeBallHit?.(event));
+    this.socket.on('gift:received', (gift) => this.listeners.onGiftReceived?.(gift));
+    this.socket.on('gift:opened', (event) => this.listeners.onGiftOpened?.(event));
+    this.socket.on('emote:broadcast', (event) => this.listeners.onEmote?.(event));
+    this.socket.on('party:finale', (event) => this.listeners.onFinale?.(event));
 
     this.socket.on('server:pong', (payload) => {
-      const rtt = Math.max(0, Math.round(Date.now() - payload.clientSentAt));
-      this.listeners.onRttUpdate?.(rtt);
+      const now = Date.now();
+      const rtt = Math.max(0, Math.round(now - payload.clientSentAt));
+      const estimatedServerNow = payload.serverTime + rtt * 0.5;
+      const offsetMs = Math.round(estimatedServerNow - now);
+      this.listeners.onRttUpdate?.(rtt, offsetMs);
     });
   }
 
   private setConnectionState(next: NetworkConnectionState): void {
-    if (this.connectionState === next) {
-      return;
-    }
+    if (this.connectionState === next) return;
     this.connectionState = next;
     this.listeners.onConnectionChange?.(next);
   }
@@ -236,19 +278,98 @@ export class NetworkClient {
 
   async leaveRoom(): Promise<void> {
     this.activeSession = null;
-    if (!this.socket || !this.socket.connected) {
-      return;
-    }
+    if (!this.socket || !this.socket.connected) return;
     await new Promise<void>((resolve) => {
       this.socket?.emit('room:leave', () => resolve());
     });
   }
 
   sendInput(input: PlayerInput): void {
-    if (!this.socket || !this.socket.connected || !this.activeSession) {
-      return;
-    }
+    if (!this.socket || !this.socket.connected || !this.activeSession) return;
     this.socket.emit('player:input', input);
+  }
+
+  controlDj(action: DjAction): Promise<RoomActionResult<DjState>> {
+    return this.emitAction((socket, cb) =>
+      socket.emit('dj:control', { action, eventId: makeEventId('dj') }, cb),
+    );
+  }
+
+  popBalloon(balloonId: string): Promise<RoomActionResult<BalloonPoppedEvent>> {
+    return this.emitAction((socket, cb) =>
+      socket.emit('balloon:pop', { balloonId, eventId: makeEventId('bal') }, cb),
+    );
+  }
+
+  unlockCake(): Promise<RoomActionResult<CakeUnlockedEvent>> {
+    return this.emitAction((socket, cb) =>
+      socket.emit('cake:unlock', { eventId: makeEventId('unl') }, cb),
+    );
+  }
+
+  cutCake(): Promise<RoomActionResult<CakeCutEvent>> {
+    return this.emitAction((socket, cb) =>
+      socket.emit('cake:cut', { eventId: makeEventId('cut') }, cb),
+    );
+  }
+
+  pickupSlice(sliceId?: string): Promise<RoomActionResult<CakeSlicePickedEvent>> {
+    return this.emitAction((socket, cb) =>
+      socket.emit('cake:pickup_slice', { sliceId, eventId: makeEventId('slc') }, cb),
+    );
+  }
+
+  feedSlice(targetPlayerId?: string): Promise<RoomActionResult<CakeFedEvent>> {
+    return this.emitAction((socket, cb) =>
+      socket.emit('cake:feed', { targetPlayerId, eventId: makeEventId('fed') }, cb),
+    );
+  }
+
+  smearSlice(): Promise<RoomActionResult<CakeSmearedEvent>> {
+    return this.emitAction((socket, cb) =>
+      socket.emit('cake:smear', { eventId: makeEventId('smr') }, cb),
+    );
+  }
+
+  throwCakeBall(aimX?: number, aimY?: number): Promise<RoomActionResult<CakeBallSnapshot>> {
+    return this.emitAction((socket, cb) =>
+      socket.emit('cake:throw', { aimX, aimY, eventId: makeEventId('thr') }, cb),
+    );
+  }
+
+  sendGift(message: string): Promise<RoomActionResult<GiftSummary>> {
+    return this.emitAction((socket, cb) =>
+      socket.emit('gift:send', { message, eventId: makeEventId('gft') }, cb),
+    );
+  }
+
+  openGift(giftId: string): Promise<RoomActionResult<GiftOpenedEvent>> {
+    return this.emitAction((socket, cb) =>
+      socket.emit('gift:open', { giftId, eventId: makeEventId('opn') }, cb),
+    );
+  }
+
+  sendEmote(emote: PartyEmote): Promise<RoomActionResult<EmoteBroadcastEvent>> {
+    return this.emitAction((socket, cb) =>
+      socket.emit('emote:send', { emote, eventId: makeEventId('emt') }, cb),
+    );
+  }
+
+  private emitAction<T>(
+    emitter: (
+      socket: Socket<ServerToClientEvents, ClientToServerEvents>,
+      cb: (res: RoomActionResult<T>) => void,
+    ) => void,
+  ): Promise<RoomActionResult<T>> {
+    if (!this.socket || !this.socket.connected || !this.activeSession) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'SESSION_EXPIRED', message: 'Reconnect to perform that action.' },
+      });
+    }
+    return new Promise((resolve) => {
+      emitter(this.socket!, resolve);
+    });
   }
 
   dispose(): void {

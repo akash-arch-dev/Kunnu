@@ -9,3 +9,6 @@ export * from './EntityManager.ts';
 export * from './Renderer.ts';
 export * from './GameLoop.ts';
 export * from './NetworkClient.ts';
+export * from './AudioEngine.ts';
+export * from './haptics.ts';
+export * from './interactionHelpers.ts';

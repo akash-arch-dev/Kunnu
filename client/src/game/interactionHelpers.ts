@@ -1,0 +1,151 @@
+import {
+  INTERACTION_RANGE_BALLOON,
+  INTERACTION_RANGE_PLAYER,
+  PARTY_ZONES,
+  findNearestOtherPlayer,
+  findNearestUnpoppedBalloon,
+  getHeldSliceId,
+  hasGoldenKey,
+  isNearZone,
+  type BalloonPublic,
+  type PlayerSnapshot,
+  type RoomSnapshot,
+} from '@shared/index.ts';
+import type { WorldPromptOverlay } from './Renderer.ts';
+
+export interface InteractionEligibility {
+  nearDj: boolean;
+  nearestBalloon: BalloonPublic | null;
+  nearCake: boolean;
+  canUnlockCake: boolean;
+  canCutCake: boolean;
+  canTakeSlice: boolean;
+  nearGiftCorner: boolean;
+  canSendGift: boolean;
+  canOpenGifts: boolean;
+  unopenedGiftCount: number;
+  hasKey: boolean;
+  hasSlice: boolean;
+  canFeed: boolean;
+  feedTarget: PlayerSnapshot | null;
+  canSmear: boolean;
+  smearTarget: PlayerSnapshot | null;
+  availableSlices: number;
+  poppedBalloons: number;
+  desktopPrompt: WorldPromptOverlay | null;
+}
+
+export function computeInteractionEligibility(
+  snapshot: RoomSnapshot | null,
+  localPlayerId: string | null,
+): InteractionEligibility {
+  const empty: InteractionEligibility = {
+    nearDj: false,
+    nearestBalloon: null,
+    nearCake: false,
+    canUnlockCake: false,
+    canCutCake: false,
+    canTakeSlice: false,
+    nearGiftCorner: false,
+    canSendGift: false,
+    canOpenGifts: false,
+    unopenedGiftCount: 0,
+    hasKey: false,
+    hasSlice: false,
+    canFeed: false,
+    feedTarget: null,
+    canSmear: false,
+    smearTarget: null,
+    availableSlices: 0,
+    poppedBalloons: 0,
+    desktopPrompt: null,
+  };
+
+  if (!snapshot || !localPlayerId) {
+    return empty;
+  }
+
+  const local = snapshot.players.find((p) => p.id === localPlayerId);
+  if (!local) {
+    return empty;
+  }
+
+  const pos = local.position;
+  const isBb = local.role === 'birthday_boy';
+  const isFriend = local.role === 'friend';
+  const hasKey = hasGoldenKey(local.inventory);
+  const hasSlice = getHeldSliceId(local.inventory) !== null;
+  const nearDj = isNearZone(pos, 'dj_corner');
+  const nearestBalloon = findNearestUnpoppedBalloon(pos, snapshot.balloons.items, INTERACTION_RANGE_BALLOON);
+  const nearCake = isNearZone(pos, 'cake_area');
+  const nearGiftCorner = isNearZone(pos, 'gift_corner');
+  const unopenedGiftCount = snapshot.gifts.filter((g) => !g.opened).length;
+  const availableSlices = snapshot.cake.slices.filter((s) => s.status === 'available').length;
+  const poppedBalloons = snapshot.balloons.items.filter((b) => b.popped).length;
+
+  const canUnlockCake = isBb && hasKey && nearCake && snapshot.cake.lockState === 'locked';
+  const canCutCake = isBb && nearCake && snapshot.cake.lockState === 'unlocked' && !snapshot.cake.isCut;
+  const canTakeSlice = nearCake && snapshot.cake.isCut && !hasSlice && availableSlices > 0;
+  const canSendGift = isFriend && nearGiftCorner;
+  const canOpenGifts = isBb && unopenedGiftCount > 0;
+
+  const feedTarget = hasSlice
+    ? findNearestOtherPlayer(pos, local.id, snapshot.players, INTERACTION_RANGE_PLAYER)
+    : null;
+  const canFeed = feedTarget !== null;
+
+  const smearTarget =
+    isFriend && hasSlice
+      ? findNearestOtherPlayer(
+          pos,
+          local.id,
+          snapshot.players,
+          INTERACTION_RANGE_PLAYER,
+          (candidate) => candidate.role === 'birthday_boy',
+        )
+      : null;
+  const canSmear = smearTarget !== null;
+
+  let desktopPrompt: WorldPromptOverlay | null = null;
+  if (canUnlockCake) {
+    desktopPrompt = { position: PARTY_ZONES.cake_area.center, keyLabel: 'E', actionLabel: 'Unlock Cake' };
+  } else if (canCutCake) {
+    desktopPrompt = { position: PARTY_ZONES.cake_area.center, keyLabel: 'E', actionLabel: 'Cut Cake' };
+  } else if (canTakeSlice) {
+    desktopPrompt = { position: PARTY_ZONES.cake_area.center, keyLabel: 'E', actionLabel: 'Take Slice' };
+  } else if (canSmear && smearTarget) {
+    desktopPrompt = { position: smearTarget.position, keyLabel: 'E', actionLabel: `Smear ${smearTarget.name}` };
+  } else if (canFeed && feedTarget) {
+    desktopPrompt = { position: feedTarget.position, keyLabel: 'E', actionLabel: `Feed ${feedTarget.name}` };
+  } else if (nearestBalloon) {
+    desktopPrompt = { position: nearestBalloon.position, keyLabel: 'E', actionLabel: 'Pop Balloon' };
+  } else if (nearDj) {
+    desktopPrompt = { position: PARTY_ZONES.dj_corner.center, keyLabel: 'E', actionLabel: 'DJ Booth' };
+  } else if (canSendGift) {
+    desktopPrompt = { position: PARTY_ZONES.gift_corner.center, keyLabel: 'E', actionLabel: 'Send Gift' };
+  } else if (isBb && nearGiftCorner && unopenedGiftCount > 0) {
+    desktopPrompt = { position: PARTY_ZONES.gift_corner.center, keyLabel: 'E', actionLabel: 'Open Gifts' };
+  }
+
+  return {
+    nearDj,
+    nearestBalloon,
+    nearCake,
+    canUnlockCake,
+    canCutCake,
+    canTakeSlice,
+    nearGiftCorner,
+    canSendGift,
+    canOpenGifts,
+    unopenedGiftCount,
+    hasKey,
+    hasSlice,
+    canFeed,
+    feedTarget,
+    canSmear,
+    smearTarget,
+    availableSlices,
+    poppedBalloons,
+    desktopPrompt,
+  };
+}

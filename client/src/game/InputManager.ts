@@ -1,4 +1,4 @@
-import { normalizeInputVector, type Vec2 } from '@shared/index.ts';
+import { normalizeInputVector, PARTY_EMOTES, type PartyEmote, type Vec2 } from '@shared/index.ts';
 
 const MOVEMENT_KEYS = new Set([
   'KeyW',
@@ -19,23 +19,51 @@ function isTextInputFocused(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
+export interface InputActionCallbacks {
+  onInteract?: () => void;
+  onThrowCake?: () => void;
+  onEmote?: (emote: PartyEmote) => void;
+  onFirstGesture?: () => void;
+}
+
 /**
- * Tracks desktop WASD/Arrow keys and mobile touch joystick input,
- * outputting a clean normalized movement vector.
+ * Tracks desktop WASD/Arrow keys, E/Space/F/1-6 shortcuts, and mobile analog
+ * joystick vector independently with zero interference when typing in modals.
  */
 export class InputManager {
   private readonly pressed = new Set<string>();
   private touchVec: Vec2 = { x: 0, y: 0 };
   private attached = false;
   private enabled = true;
+  private callbacks: InputActionCallbacks = {};
+
+  setActionCallbacks(callbacks: InputActionCallbacks): void {
+    this.callbacks = callbacks;
+  }
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
+    this.callbacks.onFirstGesture?.();
     if (!this.enabled || isTextInputFocused(event.target)) {
       return;
     }
     if (MOVEMENT_KEYS.has(event.code)) {
       event.preventDefault();
       this.pressed.add(event.code);
+      return;
+    }
+    if (!event.repeat) {
+      if (event.code === 'KeyE') {
+        event.preventDefault();
+        this.callbacks.onInteract?.();
+      } else if (event.code === 'Space' || event.code === 'KeyF') {
+        event.preventDefault();
+        this.callbacks.onThrowCake?.();
+      } else if (event.code.startsWith('Digit')) {
+        const idx = Number.parseInt(event.code.slice(5), 10) - 1;
+        if (idx >= 0 && idx < PARTY_EMOTES.length) {
+          this.callbacks.onEmote?.(PARTY_EMOTES[idx]);
+        }
+      }
     }
   };
 
@@ -43,6 +71,10 @@ export class InputManager {
     if (MOVEMENT_KEYS.has(event.code)) {
       this.pressed.delete(event.code);
     }
+  };
+
+  private readonly onPointerGesture = (): void => {
+    this.callbacks.onFirstGesture?.();
   };
 
   private readonly onBlur = (): void => {
@@ -63,6 +95,7 @@ export class InputManager {
     }
     window.addEventListener('keydown', this.onKeyDown, { passive: false });
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('pointerdown', this.onPointerGesture, { passive: true });
     window.addEventListener('blur', this.onBlur);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     this.attached = true;
@@ -74,6 +107,7 @@ export class InputManager {
     }
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('pointerdown', this.onPointerGesture);
     window.removeEventListener('blur', this.onBlur);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.pressed.clear();

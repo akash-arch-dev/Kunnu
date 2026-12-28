@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  APP_CONFIG,
+  BALLOON_COUNT,
+  GIFT_MESSAGE_MAX_LENGTH,
   MAX_FRIENDS_PER_ROOM,
   PARTY_ROOM_WORLD,
+  PARTY_ZONES,
   PLAYABLE_BOUNDS,
   PLAYER_COLLIDER_RADIUS,
   PLAYER_MOVE_SPEED,
   createRoomPayloadSchema,
+  detectZoneAt,
   gameEventSchema,
+  giftMessageSchema,
+  isNearZone,
   joinRoomPayloadSchema,
   normalizeInputVector,
   playerInputSchema,
@@ -70,6 +77,21 @@ describe('Shared schemas and validation', () => {
     ).toBe(false);
   });
 
+  it('validates gift messages as plain text within 300 characters', () => {
+    expect(giftMessageSchema.parse('  Happy birthday!\u0007  ')).toBe('Happy birthday!');
+    expect(giftMessageSchema.safeParse('').success).toBe(false);
+    expect(giftMessageSchema.safeParse('   ').success).toBe(false);
+    expect(giftMessageSchema.safeParse('x'.repeat(GIFT_MESSAGE_MAX_LENGTH)).success).toBe(true);
+    expect(giftMessageSchema.safeParse('x'.repeat(GIFT_MESSAGE_MAX_LENGTH + 1)).success).toBe(false);
+  });
+
+  it('detects party zones and interaction proximity accurately', () => {
+    expect(detectZoneAt(PARTY_ZONES.dj_corner.center)).toBe('dj_corner');
+    expect(detectZoneAt(PARTY_ZONES.cake_area.center)).toBe('cake_area');
+    expect(isNearZone(PARTY_ZONES.gift_corner.center, 'gift_corner')).toBe(true);
+    expect(isNearZone({ x: 100, y: 100 }, 'gift_corner')).toBe(false);
+  });
+
   it('validates game events and room snapshots with Zod', () => {
     const playerSnap = {
       id: 'player-1',
@@ -86,6 +108,16 @@ describe('Shared schemas and validation', () => {
       lastProcessedInputSeq: 0,
     };
 
+    const balloons = Array.from({ length: BALLOON_COUNT }, (_, i) => ({
+      id: `balloon-${i}`,
+      index: i,
+      position: { x: 1000 + i * 20, y: 200 },
+      color: '#e05a5a',
+      popped: false,
+      poppedByPlayerId: null,
+      poppedAt: null,
+    }));
+
     const snapshotResult = roomSnapshotSchema.safeParse({
       code: 'ABC234',
       phase: 'active',
@@ -94,6 +126,30 @@ describe('Shared schemas and validation', () => {
       tick: 12,
       serverTime: Date.now(),
       players: [playerSnap],
+      dj: {
+        trackIndex: 0,
+        isPlaying: false,
+        startedAtServerTime: null,
+        pausedPositionMs: 0,
+        revision: 0,
+        updatedBy: null,
+      },
+      balloons: {
+        items: balloons,
+        keyDiscovered: false,
+        keyPendingForBirthdayBoy: false,
+        keyHolderId: null,
+      },
+      cake: {
+        lockState: 'locked',
+        isCut: false,
+        unlockedAt: null,
+        cutAt: null,
+        slices: [],
+      },
+      gifts: [],
+      projectiles: [],
+      finaleTriggeredAt: null,
     });
     expect(snapshotResult.success).toBe(true);
 
@@ -215,5 +271,12 @@ describe('Movement normalization and collision system', () => {
 
   it('enforces max 3 friends constant alongside 1 birthday boy', () => {
     expect(MAX_FRIENDS_PER_ROOM).toBe(3);
+  });
+
+  it('defines in-code APP_CONFIG defaults for Render and the /kunu Birthday Boy route', () => {
+    expect(APP_CONFIG.serverPort).toBe(3000);
+    expect(APP_CONFIG.serverHost).toBe('0.0.0.0');
+    expect(APP_CONFIG.birthdayBoyPath).toBe('/kunu');
+    expect(APP_CONFIG.birthdayBoyName).toBe('Kunnu');
   });
 });

@@ -1,13 +1,20 @@
 import {
+  EFFECT_CAKE_FED,
+  EFFECT_CAKE_HIT,
+  EFFECT_CAKE_SMEARED,
   PLAYER_COLLIDER_RADIUS,
+  getHeldSliceId,
+  hasGoldenKey,
   resolvePlayerCollisions,
   type AnimationState,
   type ConnectionStatus,
   type FacingDirection,
   type PlayerInput,
+  type PlayerInventory,
   type PlayerRole,
   type PlayerSnapshot,
   type RoomSnapshot,
+  type StatusEffect,
   type Vec2,
 } from '@shared/index.ts';
 import type { CollisionSystem } from './CollisionSystem.ts';
@@ -24,6 +31,11 @@ export interface RenderableEntity {
   connectionStatus: ConnectionStatus;
   frameIndex: number;
   isLocal: boolean;
+  hasKey: boolean;
+  hasSlice: boolean;
+  isCakeHit: boolean;
+  isCakeSmeared: boolean;
+  isCakeFed: boolean;
 }
 
 interface SnapshotSample {
@@ -44,11 +56,11 @@ interface ManagedEntity {
   facing: FacingDirection;
   animationState: AnimationState;
   connectionStatus: ConnectionStatus;
+  inventory: PlayerInventory;
+  statusEffects: StatusEffect[];
   animator: SpriteAnimator;
   isLocal: boolean;
-  /** Smoothing offset used to gently absorb tiny reconciliation corrections. */
   renderOffset: Vec2;
-  /** Interpolation ring buffer for remote players. */
   history: SnapshotSample[];
 }
 
@@ -56,12 +68,6 @@ const INTERPOLATION_DELAY_MS = 95;
 const MAX_HISTORY_SAMPLES = 24;
 const MAX_PENDING_INPUTS = 120;
 
-/**
- * Manages player entities with:
- * - Immediate local prediction
- * - Authoritative server reconciliation (replay unacknowledged inputs)
- * - Smooth interpolation for remote players
- */
 export class EntityManager {
   private readonly entities = new Map<string, ManagedEntity>();
   private readonly pendingInputs: PlayerInput[] = [];
@@ -77,6 +83,10 @@ export class EntityManager {
   setLocalPlayerId(playerId: string | null): void {
     this.localPlayerId = playerId;
     this.pendingInputs.length = 0;
+  }
+
+  getLocalPlayerId(): string | null {
+    return this.localPlayerId;
   }
 
   clear(): void {
@@ -110,6 +120,8 @@ export class EntityManager {
           facing: snap.facing,
           animationState: snap.animationState,
           connectionStatus: snap.connectionStatus,
+          inventory: snap.inventory,
+          statusEffects: snap.statusEffects,
           animator: new SpriteAnimator(),
           isLocal,
           renderOffset: { x: 0, y: 0 },
@@ -122,6 +134,8 @@ export class EntityManager {
       entity.role = snap.role;
       entity.color = snap.color;
       entity.connectionStatus = snap.connectionStatus;
+      entity.inventory = snap.inventory;
+      entity.statusEffects = snap.statusEffects;
       entity.isLocal = isLocal;
 
       if (isLocal) {
@@ -131,7 +145,6 @@ export class EntityManager {
       }
     }
 
-    // Remove entities no longer present in the room snapshot.
     for (const id of this.entities.keys()) {
       if (!seenIds.has(id)) {
         this.entities.delete(id);
@@ -143,7 +156,6 @@ export class EntityManager {
     const prevRenderX = entity.position.x + entity.renderOffset.x;
     const prevRenderY = entity.position.y + entity.renderOffset.y;
 
-    // Discard acknowledged inputs.
     while (
       this.pendingInputs.length > 0 &&
       this.pendingInputs[0].seq <= snap.lastProcessedInputSeq
@@ -151,11 +163,9 @@ export class EntityManager {
       this.pendingInputs.shift();
     }
 
-    // Start from authoritative server state.
     let reconciledPos: Vec2 = { x: snap.position.x, y: snap.position.y };
     let reconciledFacing = snap.facing;
 
-    // Replay unacknowledged inputs only while room simulation is active.
     if (!this.roomPaused && snap.connectionStatus === 'connected') {
       for (let i = 0; i < this.pendingInputs.length; i++) {
         const input = this.pendingInputs[i];
@@ -188,7 +198,6 @@ export class EntityManager {
       entity.facing = snap.facing;
     }
 
-    // Snap immediately on large teleports; smooth gently on tiny rounding drift.
     if (errDist > 0.25 && errDist < 96) {
       entity.renderOffset = { x: errX, y: errY };
     } else {
@@ -203,7 +212,11 @@ export class EntityManager {
     receivedAt: number,
   ): void {
     const last = entity.history[entity.history.length - 1];
-    if (last && last.serverTime >= serverTime && Math.hypot(last.position.x - snap.position.x, last.position.y - snap.position.y) < 0.05) {
+    if (
+      last &&
+      last.serverTime >= serverTime &&
+      Math.hypot(last.position.x - snap.position.x, last.position.y - snap.position.y) < 0.05
+    ) {
       last.facing = snap.facing;
       last.animationState = snap.animationState;
       return;
@@ -224,10 +237,6 @@ export class EntityManager {
     entity.velocity = { x: snap.velocity.x, y: snap.velocity.y };
   }
 
-  /**
-   * Predicts one fixed-step movement update for the local player and
-   * returns the PlayerInput packet to send to the authoritative server.
-   */
   predictLocalInput(moveVec: Vec2, dtSeconds: number): PlayerInput | null {
     if (!this.localPlayerId || this.roomPaused) {
       return null;
@@ -241,7 +250,6 @@ export class EntityManager {
     const isMoving = Math.hypot(moveVec.x, moveVec.y) > 0.01;
     const wasMoving = Math.hypot(entity.velocity.x, entity.velocity.y) > 0.01;
 
-    // Emit when moving or once when transitioning from moving -> stopped.
     if (!isMoving && !wasMoving) {
       return null;
     }
@@ -267,7 +275,6 @@ export class EntityManager {
     entity.facing = result.facing;
     entity.animationState = result.isMoving ? 'walk' : 'idle';
 
-    // Light local collision push-back against visible remote players.
     const bodies = Array.from(this.entities.values()).filter(
       (item) => item.connectionStatus === 'connected',
     );
@@ -313,7 +320,6 @@ export class EntityManager {
       return;
     }
 
-    // Find bracketing samples around renderTime (measured on client clock).
     let older = samples[0];
     let newer = samples[samples.length - 1];
 
@@ -367,19 +373,20 @@ export class EntityManager {
         connectionStatus: entity.connectionStatus,
         frameIndex: entity.animator.getFrameIndex(),
         isLocal: entity.isLocal,
+        hasKey: hasGoldenKey(entity.inventory),
+        hasSlice: getHeldSliceId(entity.inventory) !== null,
+        isCakeHit: entity.statusEffects.some((e) => e.effectType === EFFECT_CAKE_HIT),
+        isCakeSmeared: entity.statusEffects.some((e) => e.effectType === EFFECT_CAKE_SMEARED),
+        isCakeFed: entity.statusEffects.some((e) => e.effectType === EFFECT_CAKE_FED),
       });
     }
     return list;
   }
 
   getLocalPosition(): Vec2 | null {
-    if (!this.localPlayerId) {
-      return null;
-    }
+    if (!this.localPlayerId) return null;
     const entity = this.entities.get(this.localPlayerId);
-    if (!entity) {
-      return null;
-    }
+    if (!entity) return null;
     return {
       x: entity.position.x + entity.renderOffset.x,
       y: entity.position.y + entity.renderOffset.y,

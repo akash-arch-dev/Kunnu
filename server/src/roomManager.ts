@@ -1,8 +1,16 @@
 import crypto from 'node:crypto';
 import {
   BIRTHDAY_BOY_COLOR,
+  COOLDOWN_BALLOON_POP_MS,
+  COOLDOWN_CAKE_ACTION_MS,
+  COOLDOWN_DJ_MS,
+  COOLDOWN_EMOTE_MS,
+  COOLDOWN_GIFT_MS,
+  COOLDOWN_THROW_MS,
   FRIEND_COLORS,
   INPUT_BUFFER_MAX_PER_TICK,
+  INTERACTION_RANGE_BALLOON,
+  INTERACTION_RANGE_PLAYER,
   MAIN_ROOM_CODE,
   MAX_FRIENDS_PER_ROOM,
   MAX_PLAYERS_PER_ROOM,
@@ -14,10 +22,26 @@ import {
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
   SIMULATION_TICK_RATE,
+  isWithinRange,
   resolvePlayerCollisions,
   stepPlayerMovement,
+  type BalloonPoppedEvent,
+  type CakeBallHitEvent,
+  type CakeBallSnapshot,
+  type CakeCutEvent,
+  type CakeFedEvent,
+  type CakeSlicePickedEvent,
+  type CakeSmearedEvent,
+  type CakeUnlockedEvent,
+  type DjAction,
+  type DjState,
+  type EmoteBroadcastEvent,
   type GameEvent,
+  type GiftOpenedEvent,
+  type GiftSummary,
   type LobbyStatus,
+  type PartyEmote,
+  type PartyFinaleEvent,
   type Player,
   type PlayerInput,
   type PlayerRole,
@@ -28,6 +52,14 @@ import {
   type SessionJoinedData,
   type Vec2,
 } from '@shared/index.ts';
+import {
+  BalloonSystem,
+  CakeSystem,
+  DjSystem,
+  GiftSystem,
+  InteractionSystem,
+  ProjectileSystem,
+} from './systems/index.ts';
 
 interface PendingInputState {
   queue: PlayerInput[];
@@ -45,6 +77,13 @@ interface ManagedRoom extends Room {
   dirty: boolean;
   inputQueues: Map<string, PendingInputState>;
   disconnectTimers: Map<string, ReturnType<typeof setTimeout>>;
+  interaction: InteractionSystem;
+  dj: DjSystem;
+  balloons: BalloonSystem;
+  cake: CakeSystem;
+  projectiles: ProjectileSystem;
+  gifts: GiftSystem;
+  finaleTriggeredAt: number | null;
 }
 
 export interface RoomManagerOptions {
@@ -52,6 +91,19 @@ export interface RoomManagerOptions {
   onEvent?: (roomCode: string, event: GameEvent) => void;
   onSnapshotImmediate?: (roomCode: string, snapshot: RoomSnapshot) => void;
   onLobbyChange?: (status: LobbyStatus) => void;
+  onDjState?: (roomCode: string, state: DjState) => void;
+  onBalloonPopped?: (roomCode: string, event: BalloonPoppedEvent) => void;
+  onCakeUnlocked?: (roomCode: string, event: CakeUnlockedEvent) => void;
+  onCakeCut?: (roomCode: string, event: CakeCutEvent) => void;
+  onCakeSlicePicked?: (roomCode: string, event: CakeSlicePickedEvent) => void;
+  onCakeFed?: (roomCode: string, event: CakeFedEvent) => void;
+  onCakeSmeared?: (roomCode: string, event: CakeSmearedEvent) => void;
+  onCakeBallHit?: (roomCode: string, event: CakeBallHitEvent) => void;
+  onGiftReceived?: (roomCode: string, gift: GiftSummary) => void;
+  onGiftOpened?: (roomCode: string, event: GiftOpenedEvent) => void;
+  onEmote?: (roomCode: string, event: EmoteBroadcastEvent) => void;
+  onFinale?: (roomCode: string, event: PartyFinaleEvent) => void;
+  forcedKeyBalloonIndex?: number;
   now?: () => number;
 }
 
@@ -75,15 +127,21 @@ export function toPlayerSnapshot(player: Player): PlayerSnapshot {
     color: player.color,
     inventory: {
       maxSlots: player.inventory.maxSlots,
-      items: player.inventory.items.map((item) => ({ ...item })),
+      items: player.inventory.items.map((item) => ({
+        ...item,
+        metadata: item.metadata ? { ...item.metadata } : undefined,
+      })),
     },
-    statusEffects: player.statusEffects.map((effect) => ({ ...effect })),
+    statusEffects: player.statusEffects.map((effect) => ({
+      ...effect,
+      metadata: effect.metadata ? { ...effect.metadata } : undefined,
+    })),
     connectionStatus: player.connectionStatus,
     lastProcessedInputSeq: player.lastProcessedInputSeq,
   };
 }
 
-export function toRoomSnapshot(room: Room, serverTime: number): RoomSnapshot {
+export function toRoomSnapshot(room: ManagedRoom, serverTime: number): RoomSnapshot {
   return {
     code: room.code,
     phase: room.phase,
@@ -92,6 +150,12 @@ export function toRoomSnapshot(room: Room, serverTime: number): RoomSnapshot {
     tick: room.tick,
     serverTime,
     players: Array.from(room.players.values()).map(toPlayerSnapshot),
+    dj: room.dj.getState(),
+    balloons: room.balloons.getSnapshot(),
+    cake: room.cake.getSnapshot(),
+    gifts: room.gifts.getPublicSummaries(),
+    projectiles: room.projectiles.getSnapshots(),
+    finaleTriggeredAt: room.finaleTriggeredAt,
   };
 }
 
@@ -102,22 +166,18 @@ export class RoomManager {
   private readonly sessionsByTokenHash = new Map<string, PlayerSessionRecord>();
   private readonly playerTokenHashKey = new Map<string, string>();
   private readonly reconnectGraceMs: number;
-  private readonly onEvent?: (roomCode: string, event: GameEvent) => void;
-  private readonly onSnapshotImmediate?: (roomCode: string, snapshot: RoomSnapshot) => void;
-  private readonly onLobbyChange?: (status: LobbyStatus) => void;
+  private readonly options: RoomManagerOptions;
   private readonly now: () => number;
 
   constructor(options: RoomManagerOptions = {}) {
+    this.options = options;
     this.reconnectGraceMs = options.reconnectGraceMs ?? RECONNECT_GRACE_MS;
-    this.onEvent = options.onEvent;
-    this.onSnapshotImmediate = options.onSnapshotImmediate;
-    this.onLobbyChange = options.onLobbyChange;
     this.now = options.now ?? (() => Date.now());
   }
 
   private emitLobbyIfMain(roomCode: string): void {
     if (roomCode === MAIN_ROOM_CODE) {
-      this.onLobbyChange?.(this.getLobbyStatus(MAIN_ROOM_CODE));
+      this.options.onLobbyChange?.(this.getLobbyStatus(MAIN_ROOM_CODE));
     }
   }
 
@@ -188,6 +248,15 @@ export class RoomManager {
     return count;
   }
 
+  private findBirthdayBoy(room: ManagedRoom): Player | undefined {
+    for (const player of room.players.values()) {
+      if (player.role === 'birthday_boy') {
+        return player;
+      }
+    }
+    return undefined;
+  }
+
   private registerSession(roomCode: string, playerId: string): string {
     const token = generateSessionToken();
     const tokenHash = hashToken(token);
@@ -213,7 +282,7 @@ export class RoomManager {
       role,
       position: this.pickSpawnPosition(room, role),
       velocity: { x: 0, y: 0 },
-      facing: 'down',
+      facing: 'up',
       animationState: 'idle',
       color: this.pickPlayerColor(room, role),
       inventory: {
@@ -226,6 +295,63 @@ export class RoomManager {
       joinedAt: now,
       disconnectedAt: null,
     };
+  }
+
+  private resolveActiveActor(
+    socketId: string,
+    options?: { allowWhenPaused?: boolean },
+  ):
+    | { ok: true; room: ManagedRoom; player: Player }
+    | { ok: false; error: { code: 'ROOM_NOT_FOUND' | 'ROOM_PAUSED' | 'SESSION_EXPIRED'; message: string } } {
+    const binding = this.socketToPlayer.get(socketId);
+    if (!binding) {
+      return { ok: false, error: { code: 'ROOM_NOT_FOUND', message: 'You are not in a room.' } };
+    }
+    const room = this.rooms.get(binding.roomCode);
+    if (!room) {
+      return { ok: false, error: { code: 'ROOM_NOT_FOUND', message: 'Room no longer exists.' } };
+    }
+    const player = room.players.get(binding.playerId);
+    if (!player || player.connectionStatus !== 'connected') {
+      return { ok: false, error: { code: 'SESSION_EXPIRED', message: 'Reconnect to perform actions.' } };
+    }
+    if (!options?.allowWhenPaused && room.phase !== 'active') {
+      return {
+        ok: false,
+        error: { code: 'ROOM_PAUSED', message: 'Room is paused while Birthday Boy reconnects.' },
+      };
+    }
+    return { ok: true, room, player };
+  }
+
+  private maybeTriggerFinale(room: ManagedRoom, now: number, reason: string): void {
+    if (room.finaleTriggeredAt !== null) {
+      return;
+    }
+    const cakeSnap = room.cake.getSnapshot();
+    const shouldFire =
+      cakeSnap.isCut && (room.gifts.hasOpenedGift() || room.cake.allSlicesClaimedOrConsumed());
+    if (!shouldFire) {
+      return;
+    }
+    room.finaleTriggeredAt = now;
+    const finale: PartyFinaleEvent = {
+      roomCode: room.code,
+      triggeredAt: now,
+      reason,
+    };
+    this.options.onFinale?.(room.code, finale);
+    this.options.onEvent?.(room.code, {
+      type: 'party:finale',
+      roomCode: room.code,
+      reason,
+      timestamp: now,
+    });
+  }
+
+  private pushImmediateSnapshot(room: ManagedRoom, now: number): void {
+    room.dirty = false;
+    this.options.onSnapshotImmediate?.(room.code, toRoomSnapshot(room, now));
   }
 
   private createRoomWithCode(
@@ -252,6 +378,13 @@ export class RoomManager {
       dirty: true,
       inputQueues: new Map(),
       disconnectTimers: new Map(),
+      interaction: new InteractionSystem(),
+      dj: new DjSystem(),
+      balloons: new BalloonSystem({ forcedKeyIndex: this.options.forcedKeyBalloonIndex }),
+      cake: new CakeSystem(),
+      projectiles: new ProjectileSystem(),
+      gifts: new GiftSystem(),
+      finaleTriggeredAt: null,
     };
 
     const player = this.createPlayerEntity(room, playerName, role);
@@ -383,7 +516,6 @@ export class RoomManager {
       }
       assignedRole = 'friend';
     } else {
-      // Auto-assign when caller omits explicit role preference.
       if (friendCount < MAX_FRIENDS_PER_ROOM) {
         assignedRole = 'friend';
       } else if (!hasBirthdayBoy) {
@@ -399,6 +531,8 @@ export class RoomManager {
     const player = this.createPlayerEntity(room, playerName, assignedRole);
     room.players.set(player.id, player);
     room.inputQueues.set(player.id, { queue: [], lastAcceptedSeq: 0, lastTimestamp: 0 });
+    // Automatically deliver a golden key that was discovered before the Birthday Boy joined.
+    room.balloons.deliverPendingKeyIfEligible(player);
     room.dirty = true;
 
     this.socketToPlayer.set(socketId, { roomCode: room.code, playerId: player.id });
@@ -407,7 +541,7 @@ export class RoomManager {
 
     const now = this.now();
     const playerSnap = toPlayerSnapshot(player);
-    this.onEvent?.(room.code, {
+    this.options.onEvent?.(room.code, {
       type: 'player:joined',
       roomCode: room.code,
       player: playerSnap,
@@ -415,7 +549,7 @@ export class RoomManager {
     });
 
     const snapshot = toRoomSnapshot(room, now);
-    this.onSnapshotImmediate?.(room.code, snapshot);
+    this.pushImmediateSnapshot(room, now);
 
     return {
       ok: true,
@@ -463,7 +597,6 @@ export class RoomManager {
       };
     }
 
-    // Detach any stale socket bound to this player or this socket.
     const previousSocketId = this.playerToSocket.get(player.id);
     if (previousSocketId && previousSocketId !== socketId) {
       this.socketToPlayer.delete(previousSocketId);
@@ -483,13 +616,14 @@ export class RoomManager {
     player.disconnectedAt = null;
     player.velocity = { x: 0, y: 0 };
     player.animationState = 'idle';
+    room.balloons.deliverPendingKeyIfEligible(player);
 
     this.socketToPlayer.set(socketId, { roomCode: room.code, playerId: player.id });
     this.playerToSocket.set(player.id, socketId);
     room.dirty = true;
 
     const now = this.now();
-    this.onEvent?.(room.code, {
+    this.options.onEvent?.(room.code, {
       type: 'player:reconnected',
       roomCode: room.code,
       player: toPlayerSnapshot(player),
@@ -499,7 +633,7 @@ export class RoomManager {
     if (player.role === 'birthday_boy' && room.phase === 'paused_birthday_boy_away') {
       room.phase = 'active';
       room.pausedReason = null;
-      this.onEvent?.(room.code, {
+      this.options.onEvent?.(room.code, {
         type: 'room:resumed',
         roomCode: room.code,
         timestamp: now,
@@ -507,7 +641,7 @@ export class RoomManager {
     }
 
     const snapshot = toRoomSnapshot(room, now);
-    this.onSnapshotImmediate?.(room.code, snapshot);
+    this.pushImmediateSnapshot(room, now);
 
     return {
       ok: true,
@@ -556,7 +690,7 @@ export class RoomManager {
 
     room.dirty = true;
 
-    this.onEvent?.(room.code, {
+    this.options.onEvent?.(room.code, {
       type: 'player:disconnected',
       roomCode: room.code,
       playerId: player.id,
@@ -569,11 +703,10 @@ export class RoomManager {
     if (player.role === 'birthday_boy' && room.phase !== 'paused_birthday_boy_away') {
       room.phase = 'paused_birthday_boy_away';
       room.pausedReason = `Paused while ${player.name} (Birthday Boy) reconnects.`;
-      // Clear pending movement queues while paused.
       for (const state of room.inputQueues.values()) {
         state.queue.length = 0;
       }
-      this.onEvent?.(room.code, {
+      this.options.onEvent?.(room.code, {
         type: 'room:paused',
         roomCode: room.code,
         reason: room.pausedReason,
@@ -592,7 +725,7 @@ export class RoomManager {
     timer.unref?.();
     room.disconnectTimers.set(player.id, timer);
 
-    this.onSnapshotImmediate?.(room.code, toRoomSnapshot(room, now));
+    this.pushImmediateSnapshot(room, now);
     return binding;
   }
 
@@ -612,6 +745,8 @@ export class RoomManager {
       return;
     }
 
+    room.cake.releaseSliceHeldBy(playerId);
+    room.interaction.clearPlayer(playerId);
     room.players.delete(playerId);
     room.inputQueues.delete(playerId);
     this.playerToSocket.delete(playerId);
@@ -620,7 +755,7 @@ export class RoomManager {
     const now = this.now();
     room.dirty = true;
 
-    this.onEvent?.(room.code, {
+    this.options.onEvent?.(room.code, {
       type: 'player:left',
       roomCode: room.code,
       playerId: player.id,
@@ -631,7 +766,7 @@ export class RoomManager {
     if (player.role === 'birthday_boy' && room.phase === 'paused_birthday_boy_away') {
       room.phase = 'active';
       room.pausedReason = null;
-      this.onEvent?.(room.code, {
+      this.options.onEvent?.(room.code, {
         type: 'room:resumed',
         roomCode: room.code,
         timestamp: now,
@@ -639,7 +774,7 @@ export class RoomManager {
     }
 
     if (!this.cleanupRoomIfEmpty(room.code)) {
-      this.onSnapshotImmediate?.(room.code, toRoomSnapshot(room, now));
+      this.pushImmediateSnapshot(room, now);
     }
   }
 
@@ -667,13 +802,15 @@ export class RoomManager {
     }
 
     const player = room.players.get(binding.playerId);
+    room.cake.releaseSliceHeldBy(binding.playerId);
+    room.interaction.clearPlayer(binding.playerId);
     room.players.delete(binding.playerId);
     room.inputQueues.delete(binding.playerId);
     this.revokePlayerSession(binding.playerId);
 
     const now = this.now();
     if (player) {
-      this.onEvent?.(room.code, {
+      this.options.onEvent?.(room.code, {
         type: 'player:left',
         roomCode: room.code,
         playerId: player.id,
@@ -684,7 +821,7 @@ export class RoomManager {
       if (player.role === 'birthday_boy' && room.phase === 'paused_birthday_boy_away') {
         room.phase = 'active';
         room.pausedReason = null;
-        this.onEvent?.(room.code, {
+        this.options.onEvent?.(room.code, {
           type: 'room:resumed',
           roomCode: room.code,
           timestamp: now,
@@ -694,7 +831,7 @@ export class RoomManager {
 
     room.dirty = true;
     if (!this.cleanupRoomIfEmpty(room.code)) {
-      this.onSnapshotImmediate?.(room.code, toRoomSnapshot(room, now));
+      this.pushImmediateSnapshot(room, now);
     }
 
     return binding;
@@ -710,10 +847,529 @@ export class RoomManager {
         clearTimeout(timer);
       }
       room.disconnectTimers.clear();
+      room.interaction.clear();
+      room.projectiles.clear();
       this.rooms.delete(roomCode);
       return true;
     }
     return false;
+  }
+
+  // === v0.2 / v0.3 / v1.0 GAMEPLAY ACTIONS ===
+
+  controlDj(socketId: string, action: DjAction, eventId?: string): RoomActionResult<DjState> {
+    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(eventId)) {
+      return { ok: true, data: room.dj.getState() };
+    }
+
+    const rangeErr = room.interaction.validateZoneProximity(player, 'dj_corner');
+    if (rangeErr) return { ok: false, error: rangeErr };
+
+    const cdErr = room.interaction.checkCooldown(player.id, 'dj', COOLDOWN_DJ_MS, now);
+    if (cdErr) return { ok: false, error: cdErr };
+
+    room.interaction.markCooldown(player.id, 'dj', now);
+    room.interaction.recordEventId(eventId);
+    const nextState = room.dj.applyAction(action, player.name, now);
+    room.dirty = true;
+
+    this.options.onDjState?.(room.code, nextState);
+    this.options.onEvent?.(room.code, {
+      type: 'dj:updated',
+      roomCode: room.code,
+      trackIndex: nextState.trackIndex,
+      isPlaying: nextState.isPlaying,
+      timestamp: now,
+    });
+    this.pushImmediateSnapshot(room, now);
+    return { ok: true, data: nextState };
+  }
+
+  popBalloon(
+    socketId: string,
+    balloonId: string,
+    eventId?: string,
+  ): RoomActionResult<BalloonPoppedEvent> {
+    const ctx = this.resolveActiveActor(socketId);
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(eventId)) {
+      return {
+        ok: false,
+        error: { code: 'ALREADY_DONE', message: 'Duplicate balloon request ignored.' },
+      };
+    }
+
+    const balloon = room.balloons.findBalloon(balloonId);
+    if (!balloon) {
+      return {
+        ok: false,
+        error: { code: 'NOT_FOUND', message: 'That balloon could not be found.' },
+      };
+    }
+
+    if (!isWithinRange(player.position, balloon.position, INTERACTION_RANGE_BALLOON)) {
+      return {
+        ok: false,
+        error: { code: 'OUT_OF_RANGE', message: 'Walk closer to pop that balloon.' },
+      };
+    }
+
+    const cdErr = room.interaction.checkCooldown(player.id, 'balloon', COOLDOWN_BALLOON_POP_MS, now);
+    if (cdErr) return { ok: false, error: cdErr };
+
+    const birthdayBoy = this.findBirthdayBoy(room);
+    const popResult = room.balloons.pop(balloonId, player, birthdayBoy, now);
+    if (!popResult.ok) {
+      return popResult;
+    }
+
+    room.interaction.markCooldown(player.id, 'balloon', now);
+    room.interaction.recordEventId(eventId);
+    room.dirty = true;
+
+    const event: BalloonPoppedEvent = {
+      roomCode: room.code,
+      balloonId: popResult.data.balloon.id,
+      index: popResult.data.balloon.index,
+      position: popResult.data.balloon.position,
+      color: popResult.data.balloon.color,
+      poppedByPlayerId: player.id,
+      poppedByName: player.name,
+      containedKey: popResult.data.containedKey,
+      keyHolderId: popResult.data.keyHolderId,
+      keyPendingForBirthdayBoy: popResult.data.keyPendingForBirthdayBoy,
+      balloons: popResult.data.snapshot,
+      timestamp: now,
+    };
+
+    this.options.onBalloonPopped?.(room.code, event);
+    this.options.onEvent?.(room.code, {
+      type: 'balloon:popped',
+      roomCode: room.code,
+      playerName: player.name,
+      containedKey: event.containedKey,
+      timestamp: now,
+    });
+    this.pushImmediateSnapshot(room, now);
+    return { ok: true, data: event };
+  }
+
+  unlockCake(socketId: string, eventId?: string): RoomActionResult<CakeUnlockedEvent> {
+    const ctx = this.resolveActiveActor(socketId);
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(eventId)) {
+      return {
+        ok: false,
+        error: { code: 'ALREADY_DONE', message: 'Duplicate unlock request ignored.' },
+      };
+    }
+
+    const rangeErr = room.interaction.validateZoneProximity(player, 'cake_area');
+    if (rangeErr) return { ok: false, error: rangeErr };
+
+    const cdErr = room.interaction.checkCooldown(player.id, 'cake_unlock', COOLDOWN_CAKE_ACTION_MS, now);
+    if (cdErr) return { ok: false, error: cdErr };
+
+    const res = room.cake.unlock(player, now);
+    if (!res.ok) return res;
+
+    room.balloons.markKeyConsumed();
+    room.interaction.markCooldown(player.id, 'cake_unlock', now);
+    room.interaction.recordEventId(eventId);
+    room.dirty = true;
+
+    const event: CakeUnlockedEvent = {
+      roomCode: room.code,
+      unlockedById: player.id,
+      unlockedByName: player.name,
+      cake: res.data,
+      timestamp: now,
+    };
+    this.options.onCakeUnlocked?.(room.code, event);
+    this.options.onEvent?.(room.code, {
+      type: 'cake:unlocked',
+      roomCode: room.code,
+      playerName: player.name,
+      timestamp: now,
+    });
+    this.pushImmediateSnapshot(room, now);
+    return { ok: true, data: event };
+  }
+
+  cutCake(socketId: string, eventId?: string): RoomActionResult<CakeCutEvent> {
+    const ctx = this.resolveActiveActor(socketId);
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(eventId)) {
+      return {
+        ok: false,
+        error: { code: 'ALREADY_DONE', message: 'Duplicate cut request ignored.' },
+      };
+    }
+
+    const rangeErr = room.interaction.validateZoneProximity(player, 'cake_area');
+    if (rangeErr) return { ok: false, error: rangeErr };
+
+    const cdErr = room.interaction.checkCooldown(player.id, 'cake_cut', COOLDOWN_CAKE_ACTION_MS, now);
+    if (cdErr) return { ok: false, error: cdErr };
+
+    const res = room.cake.cut(player, now);
+    if (!res.ok) return res;
+
+    room.interaction.markCooldown(player.id, 'cake_cut', now);
+    room.interaction.recordEventId(eventId);
+    room.dirty = true;
+
+    const event: CakeCutEvent = {
+      roomCode: room.code,
+      cutById: player.id,
+      cutByName: player.name,
+      cake: res.data,
+      timestamp: now,
+    };
+    this.options.onCakeCut?.(room.code, event);
+    this.options.onEvent?.(room.code, {
+      type: 'cake:cut',
+      roomCode: room.code,
+      playerName: player.name,
+      timestamp: now,
+    });
+    this.maybeTriggerFinale(room, now, 'The birthday cake is cut and gifts are open!');
+    this.pushImmediateSnapshot(room, now);
+    return { ok: true, data: event };
+  }
+
+  pickupCakeSlice(
+    socketId: string,
+    sliceId?: string,
+    eventId?: string,
+  ): RoomActionResult<CakeSlicePickedEvent> {
+    const ctx = this.resolveActiveActor(socketId);
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(eventId)) {
+      return {
+        ok: false,
+        error: { code: 'ALREADY_DONE', message: 'Duplicate slice request ignored.' },
+      };
+    }
+
+    const rangeErr = room.interaction.validateZoneProximity(player, 'cake_area');
+    if (rangeErr) return { ok: false, error: rangeErr };
+
+    const cdErr = room.interaction.checkCooldown(player.id, 'cake_pickup', COOLDOWN_CAKE_ACTION_MS, now);
+    if (cdErr) return { ok: false, error: cdErr };
+
+    const res = room.cake.pickupSlice(player, sliceId);
+    if (!res.ok) return res;
+
+    room.interaction.markCooldown(player.id, 'cake_pickup', now);
+    room.interaction.recordEventId(eventId);
+    room.dirty = true;
+
+    const event: CakeSlicePickedEvent = {
+      roomCode: room.code,
+      sliceId: res.data.slice.id,
+      playerId: player.id,
+      playerName: player.name,
+      cake: res.data.snapshot,
+      timestamp: now,
+    };
+    this.options.onCakeSlicePicked?.(room.code, event);
+    this.options.onEvent?.(room.code, {
+      type: 'cake:slice_picked',
+      roomCode: room.code,
+      playerName: player.name,
+      timestamp: now,
+    });
+    this.maybeTriggerFinale(room, now, 'Everyone has a slice of birthday cake!');
+    this.pushImmediateSnapshot(room, now);
+    return { ok: true, data: event };
+  }
+
+  feedCakeSlice(
+    socketId: string,
+    targetPlayerId?: string,
+    eventId?: string,
+  ): RoomActionResult<CakeFedEvent> {
+    const ctx = this.resolveActiveActor(socketId);
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(eventId)) {
+      return { ok: false, error: { code: 'ALREADY_DONE', message: 'Duplicate feed request ignored.' } };
+    }
+
+    const cdErr = room.interaction.checkCooldown(player.id, 'cake_feed', COOLDOWN_CAKE_ACTION_MS, now);
+    if (cdErr) return { ok: false, error: cdErr };
+
+    let target: Player | undefined;
+    if (targetPlayerId) {
+      target = room.players.get(targetPlayerId);
+    } else {
+      let bestDist = INTERACTION_RANGE_PLAYER;
+      for (const candidate of room.players.values()) {
+        if (candidate.id === player.id || candidate.connectionStatus !== 'connected') continue;
+        const d = Math.hypot(candidate.position.x - player.position.x, candidate.position.y - player.position.y);
+        if (d <= bestDist) {
+          bestDist = d;
+          target = candidate;
+        }
+      }
+    }
+
+    if (!target || target.id === player.id || target.connectionStatus !== 'connected') {
+      return {
+        ok: false,
+        error: { code: 'OUT_OF_RANGE', message: 'Move closer to another player to feed them cake!' },
+      };
+    }
+
+    if (!isWithinRange(player.position, target.position, INTERACTION_RANGE_PLAYER)) {
+      return {
+        ok: false,
+        error: { code: 'OUT_OF_RANGE', message: 'Move closer to feed them cake!' },
+      };
+    }
+
+    const res = room.cake.feedSlice(player, target, now);
+    if (!res.ok) return res;
+
+    room.interaction.markCooldown(player.id, 'cake_feed', now);
+    room.interaction.recordEventId(eventId);
+    room.dirty = true;
+
+    const event: CakeFedEvent = {
+      roomCode: room.code,
+      sliceId: res.data.slice.id,
+      fromPlayerId: player.id,
+      fromPlayerName: player.name,
+      toPlayerId: target.id,
+      toPlayerName: target.name,
+      cake: res.data.snapshot,
+      timestamp: now,
+    };
+    this.options.onCakeFed?.(room.code, event);
+    this.options.onEvent?.(room.code, {
+      type: 'cake:fed',
+      roomCode: room.code,
+      fromName: player.name,
+      toName: target.name,
+      timestamp: now,
+    });
+    this.pushImmediateSnapshot(room, now);
+    return { ok: true, data: event };
+  }
+
+  smearCakeSlice(socketId: string, eventId?: string): RoomActionResult<CakeSmearedEvent> {
+    const ctx = this.resolveActiveActor(socketId);
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(eventId)) {
+      return { ok: false, error: { code: 'ALREADY_DONE', message: 'Duplicate smear request ignored.' } };
+    }
+
+    if (player.role !== 'friend') {
+      return {
+        ok: false,
+        error: { code: 'UNAUTHORIZED_ROLE', message: 'Only friends can smear frosting on the Birthday Boy!' },
+      };
+    }
+
+    const birthdayBoy = this.findBirthdayBoy(room);
+    if (!birthdayBoy || birthdayBoy.connectionStatus !== 'connected') {
+      return {
+        ok: false,
+        error: { code: 'NOT_FOUND', message: 'The Birthday Boy is not here right now.' },
+      };
+    }
+
+    if (!isWithinRange(player.position, birthdayBoy.position, INTERACTION_RANGE_PLAYER)) {
+      return {
+        ok: false,
+        error: { code: 'OUT_OF_RANGE', message: 'Sneak closer to the Birthday Boy to smear cake!' },
+      };
+    }
+
+    const cdErr = room.interaction.checkCooldown(player.id, 'cake_smear', COOLDOWN_CAKE_ACTION_MS, now);
+    if (cdErr) return { ok: false, error: cdErr };
+
+    const res = room.cake.smearSlice(player, birthdayBoy, now);
+    if (!res.ok) return res;
+
+    room.interaction.markCooldown(player.id, 'cake_smear', now);
+    room.interaction.recordEventId(eventId);
+    room.dirty = true;
+
+    const event: CakeSmearedEvent = {
+      roomCode: room.code,
+      sliceId: res.data.slice.id,
+      fromPlayerId: player.id,
+      fromPlayerName: player.name,
+      targetPlayerId: birthdayBoy.id,
+      targetPlayerName: birthdayBoy.name,
+      durationMs: res.data.durationMs,
+      cake: res.data.snapshot,
+      timestamp: now,
+    };
+    this.options.onCakeSmeared?.(room.code, event);
+    this.options.onEvent?.(room.code, {
+      type: 'cake:smeared',
+      roomCode: room.code,
+      fromName: player.name,
+      toName: birthdayBoy.name,
+      timestamp: now,
+    });
+    this.pushImmediateSnapshot(room, now);
+    return { ok: true, data: event };
+  }
+
+  throwCakeBall(
+    socketId: string,
+    aimX?: number,
+    aimY?: number,
+    eventId?: string,
+  ): RoomActionResult<CakeBallSnapshot> {
+    const ctx = this.resolveActiveActor(socketId);
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(eventId)) {
+      return { ok: false, error: { code: 'ALREADY_DONE', message: 'Duplicate throw ignored.' } };
+    }
+
+    const cdErr = room.interaction.checkCooldown(player.id, 'cake_throw', COOLDOWN_THROW_MS, now);
+    if (cdErr) return { ok: false, error: cdErr };
+
+    room.interaction.markCooldown(player.id, 'cake_throw', now);
+    room.interaction.recordEventId(eventId);
+    const spawned = room.projectiles.spawn(player, now, aimX, aimY);
+    room.dirty = true;
+    return { ok: true, data: spawned };
+  }
+
+  sendGift(
+    socketId: string,
+    plainTextMessage: string,
+    eventId?: string,
+  ): RoomActionResult<GiftSummary> {
+    const ctx = this.resolveActiveActor(socketId);
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(eventId)) {
+      return { ok: false, error: { code: 'ALREADY_DONE', message: 'Duplicate gift ignored.' } };
+    }
+
+    const rangeErr = room.interaction.validateZoneProximity(player, 'gift_corner');
+    if (rangeErr) return { ok: false, error: rangeErr };
+
+    const cdErr = room.interaction.checkCooldown(player.id, 'gift_send', COOLDOWN_GIFT_MS, now);
+    if (cdErr) return { ok: false, error: cdErr };
+
+    const res = room.gifts.sendGift(player, plainTextMessage, now);
+    if (!res.ok) return res;
+
+    room.interaction.markCooldown(player.id, 'gift_send', now);
+    room.interaction.recordEventId(eventId);
+    room.dirty = true;
+
+    this.options.onGiftReceived?.(room.code, res.data);
+    this.options.onEvent?.(room.code, {
+      type: 'gift:received',
+      roomCode: room.code,
+      senderName: player.name,
+      timestamp: now,
+    });
+    this.pushImmediateSnapshot(room, now);
+    return { ok: true, data: res.data };
+  }
+
+  openGift(
+    socketId: string,
+    giftId: string,
+    eventId?: string,
+  ): RoomActionResult<GiftOpenedEvent> {
+    const ctx = this.resolveActiveActor(socketId);
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(eventId)) {
+      return { ok: false, error: { code: 'ALREADY_DONE', message: 'Duplicate open request ignored.' } };
+    }
+
+    const cdErr = room.interaction.checkCooldown(player.id, 'gift_open', COOLDOWN_GIFT_MS, now);
+    if (cdErr) return { ok: false, error: cdErr };
+
+    const res = room.gifts.openGift(room.code, player, giftId, now);
+    if (!res.ok) return res;
+
+    room.interaction.markCooldown(player.id, 'gift_open', now);
+    room.interaction.recordEventId(eventId);
+    room.dirty = true;
+
+    this.options.onGiftOpened?.(room.code, res.data);
+    this.options.onEvent?.(room.code, {
+      type: 'gift:opened',
+      roomCode: room.code,
+      senderName: res.data.gift.senderName,
+      timestamp: now,
+    });
+    this.maybeTriggerFinale(room, now, 'Birthday wishes opened — let’s celebrate!');
+    this.pushImmediateSnapshot(room, now);
+    return { ok: true, data: res.data };
+  }
+
+  sendEmote(
+    socketId: string,
+    emote: PartyEmote,
+    eventId?: string,
+  ): RoomActionResult<EmoteBroadcastEvent> {
+    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(eventId)) {
+      return { ok: false, error: { code: 'ALREADY_DONE', message: 'Duplicate emote ignored.' } };
+    }
+
+    const cdErr = room.interaction.checkCooldown(player.id, 'emote', COOLDOWN_EMOTE_MS, now);
+    if (cdErr) return { ok: false, error: cdErr };
+
+    room.interaction.markCooldown(player.id, 'emote', now);
+    room.interaction.recordEventId(eventId);
+
+    const event: EmoteBroadcastEvent = {
+      roomCode: room.code,
+      playerId: player.id,
+      playerName: player.name,
+      emote,
+      timestamp: now,
+    };
+    this.options.onEmote?.(room.code, event);
+    return { ok: true, data: event };
   }
 
   enqueueInput(socketId: string, input: PlayerInput): boolean {
@@ -749,6 +1405,7 @@ export class RoomManager {
 
   tick(dtSeconds: number = 1 / SIMULATION_TICK_RATE): void {
     const clampedDt = Math.min(Math.max(dtSeconds, 0), 0.1);
+    const now = this.now();
 
     for (const room of this.rooms.values()) {
       if (room.phase !== 'active') {
@@ -757,9 +1414,20 @@ export class RoomManager {
 
       room.tick += 1;
       const bodies: Player[] = [];
-      let anyMoved = false;
+      let anyChanged = false;
 
       for (const player of room.players.values()) {
+        // Expire temporary status effects cleanly.
+        if (player.statusEffects.length > 0) {
+          const beforeLen = player.statusEffects.length;
+          player.statusEffects = player.statusEffects.filter(
+            (effect) => effect.durationMs === null || now - effect.startedAt < effect.durationMs,
+          );
+          if (player.statusEffects.length !== beforeLen) {
+            anyChanged = true;
+          }
+        }
+
         if (player.connectionStatus !== 'connected') {
           player.velocity = { x: 0, y: 0 };
           player.animationState = 'idle';
@@ -806,14 +1474,13 @@ export class RoomManager {
         }
 
         if (processedCount === 0) {
-          // Stop smoothly if client stopped sending inputs (idle or packet pause).
           if (player.velocity.x !== 0 || player.velocity.y !== 0 || player.animationState !== 'idle') {
             player.velocity = { x: 0, y: 0 };
             player.animationState = 'idle';
-            anyMoved = true;
+            anyChanged = true;
           }
         } else if (movedThisTick) {
-          anyMoved = true;
+          anyChanged = true;
         }
 
         bodies.push(player);
@@ -827,12 +1494,31 @@ export class RoomManager {
             Math.abs(bodies[i].position.x - before[i].x) > 0.01 ||
             Math.abs(bodies[i].position.y - before[i].y) > 0.01
           ) {
-            anyMoved = true;
+            anyChanged = true;
           }
         }
       }
 
-      if (anyMoved) {
+      // Advance authoritative cake-ball projectiles.
+      if (room.projectiles.hasActive()) {
+        const projStep = room.projectiles.step(room.code, bodies, clampedDt, now);
+        if (projStep.changed) {
+          anyChanged = true;
+        }
+        for (let i = 0; i < projStep.hits.length; i++) {
+          const hit = projStep.hits[i];
+          this.options.onCakeBallHit?.(room.code, hit);
+          this.options.onEvent?.(room.code, {
+            type: 'cake:hit',
+            roomCode: room.code,
+            fromName: hit.attackerName,
+            toName: hit.targetName,
+            timestamp: now,
+          });
+        }
+      }
+
+      if (anyChanged) {
         room.dirty = true;
       }
     }
@@ -860,6 +1546,12 @@ export class RoomManager {
     return room ? toRoomSnapshot(room, this.now()) : null;
   }
 
+  /** Test helper exposing secret key balloon ID solely to verify privacy protections. */
+  getSecretKeyBalloonIdForTest(roomCode: string): string | null {
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    return room ? room.balloons.getSecretKeyBalloonIdForTest() : null;
+  }
+
   getSocketBinding(socketId: string): { roomCode: string; playerId: string } | undefined {
     return this.socketToPlayer.get(socketId);
   }
@@ -874,6 +1566,8 @@ export class RoomManager {
         clearTimeout(timer);
       }
       room.disconnectTimers.clear();
+      room.interaction.clear();
+      room.projectiles.clear();
     }
     this.rooms.clear();
     this.socketToPlayer.clear();

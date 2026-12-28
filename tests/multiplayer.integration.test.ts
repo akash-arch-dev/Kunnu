@@ -1,11 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { io as createClient, type Socket } from 'socket.io-client';
-import type {
-  ClientToServerEvents,
-  RoomActionResult,
-  RoomSnapshot,
-  ServerToClientEvents,
-  SessionJoinedData,
+import {
+  BALLOON_COUNT,
+  CAKE_SLICE_COUNT,
+  EFFECT_CAKE_HIT,
+  EFFECT_CAKE_SMEARED,
+  ITEM_TYPE_GOLDEN_KEY,
+  PARTY_ZONES,
+  type ClientToServerEvents,
+  type DjState,
+  type GiftOpenedEvent,
+  type GiftSummary,
+  type RoomActionResult,
+  type RoomSnapshot,
+  type ServerToClientEvents,
+  type SessionJoinedData,
 } from '@shared/index.ts';
 import { createGameServer, type GameHttpServer } from '@server/httpServer.ts';
 
@@ -204,5 +213,215 @@ describe('Socket.IO multiplayer integration', () => {
     if (!enter2.ok) return;
     expect(enter2.data.roomCode).toBe(enter1.data.roomCode);
     expect(enter2.data.snapshot.players).toHaveLength(2);
+  });
+
+  it('synchronizes DJ state across clients and delivers current DJ state to late joiners', async () => {
+    const c1 = await connectSocket(url);
+    const c2 = await connectSocket(url);
+    const late = await connectSocket(url);
+    clients.push(c1, c2, late);
+
+    const bb = await emitCreate(c1, 'DJMaya', 'birthday_boy');
+    if (!bb.ok) throw new Error('create failed');
+    const code = bb.data.roomCode;
+    const f = await emitJoin(c2, code, 'Ben', 'friend');
+    if (!f.ok) throw new Error('join failed');
+
+    const room = server.socketRuntime.roomManager.getRoom(code)!;
+    room.players.get(bb.data.playerId)!.position = { ...PARTY_ZONES.dj_corner.center };
+
+    const djBroadcast = new Promise<DjState>((resolve) => {
+      c2.once('dj:state', resolve);
+    });
+
+    const playRes = await new Promise<RoomActionResult<DjState>>((resolve) => {
+      c1.emit('dj:control', { action: 'play' }, resolve);
+    });
+    expect(playRes.ok).toBe(true);
+    const seenByFriend = await djBroadcast;
+    expect(seenByFriend.isPlaying).toBe(true);
+    expect(seenByFriend.revision).toBe(1);
+
+    // Late joiner immediately receives live DJ playback metadata
+    const lateJoin = await emitJoin(late, code, 'Late', 'friend');
+    expect(lateJoin.ok).toBe(true);
+    if (!lateJoin.ok) return;
+    expect(lateJoin.data.snapshot.dj.isPlaying).toBe(true);
+    expect(lateJoin.data.snapshot.dj.revision).toBe(1);
+  });
+
+  it('resolves simultaneous balloon pops & slice pickups atomically without leaking keyBalloonId', async () => {
+    const cBb = await connectSocket(url);
+    const cF1 = await connectSocket(url);
+    const cF2 = await connectSocket(url);
+    clients.push(cBb, cF1, cF2);
+
+    const bb = await emitCreate(cBb, 'Maya', 'birthday_boy');
+    if (!bb.ok) throw new Error('create failed');
+    const code = bb.data.roomCode;
+    const f1 = await emitJoin(cF1, code, 'Sam', 'friend');
+    const f2 = await emitJoin(cF2, code, 'Lee', 'friend');
+    if (!f1.ok || !f2.ok) throw new Error('join failed');
+
+    expect(bb.data.snapshot.balloons.items).toHaveLength(BALLOON_COUNT);
+    expect('keyBalloonId' in bb.data.snapshot.balloons).toBe(false);
+
+    const keyBalloonId = server.socketRuntime.roomManager.getSecretKeyBalloonIdForTest(code)!;
+    const keyBalloon = bb.data.snapshot.balloons.items.find((b) => b.id === keyBalloonId)!;
+
+    const room = server.socketRuntime.roomManager.getRoom(code)!;
+    room.players.get(f1.data.playerId)!.position = { ...keyBalloon.position };
+    room.players.get(f2.data.playerId)!.position = { ...keyBalloon.position };
+
+    // Simultaneous pop race on the exact same balloon -> exactly 1 succeeds
+    const [pop1, pop2] = await Promise.all([
+      new Promise<RoomActionResult<unknown>>((res) =>
+        cF1.emit('balloon:pop', { balloonId: keyBalloonId }, res),
+      ),
+      new Promise<RoomActionResult<unknown>>((res) =>
+        cF2.emit('balloon:pop', { balloonId: keyBalloonId }, res),
+      ),
+    ]);
+    expect([pop1.ok, pop2.ok].filter(Boolean)).toHaveLength(1);
+
+    // Golden key was delivered to Birthday Boy
+    const snapWithKey = server.socketRuntime.roomManager.getRoomSnapshot(code)!;
+    const bbPlayer = snapWithKey.players.find((p) => p.id === bb.data.playerId)!;
+    expect(bbPlayer.inventory.items.some((i) => i.itemType === ITEM_TYPE_GOLDEN_KEY)).toBe(true);
+
+    // Move all players to cake area
+    room.players.get(bb.data.playerId)!.position = { ...PARTY_ZONES.cake_area.center };
+    room.players.get(f1.data.playerId)!.position = {
+      x: PARTY_ZONES.cake_area.center.x + 20,
+      y: PARTY_ZONES.cake_area.center.y,
+    };
+    room.players.get(f2.data.playerId)!.position = {
+      x: PARTY_ZONES.cake_area.center.x - 20,
+      y: PARTY_ZONES.cake_area.center.y,
+    };
+
+    // Friend cannot unlock cake
+    const badUnlock = await new Promise<RoomActionResult<unknown>>((res) =>
+      cF1.emit('cake:unlock', {}, res),
+    );
+    expect(badUnlock.ok).toBe(false);
+
+    // BB unlocks and cuts into 4 unique slices
+    const okUnlock = await new Promise<RoomActionResult<unknown>>((res) =>
+      cBb.emit('cake:unlock', {}, res),
+    );
+    expect(okUnlock.ok).toBe(true);
+    const okCut = await new Promise<RoomActionResult<unknown>>((res) =>
+      cBb.emit('cake:cut', {}, res),
+    );
+    expect(okCut.ok).toBe(true);
+
+    const cutSnap = server.socketRuntime.roomManager.getRoomSnapshot(code)!;
+    expect(cutSnap.cake.slices).toHaveLength(CAKE_SLICE_COUNT);
+    const targetSliceId = cutSnap.cake.slices[0].id;
+
+    // Simultaneous slice pickup race -> exactly 1 friend gets slice 0
+    const [pick1, pick2] = await Promise.all([
+      new Promise<RoomActionResult<unknown>>((res) =>
+        cF1.emit('cake:pickup_slice', { sliceId: targetSliceId }, res),
+      ),
+      new Promise<RoomActionResult<unknown>>((res) =>
+        cF2.emit('cake:pickup_slice', { sliceId: targetSliceId }, res),
+      ),
+    ]);
+    expect([pick1.ok, pick2.ok].filter(Boolean)).toHaveLength(1);
+
+    // Whoever won smears the Birthday Boy!
+    const winnerSocket = pick1.ok ? cF1 : cF2;
+    const smearRes = await new Promise<RoomActionResult<unknown>>((res) =>
+      winnerSocket.emit('cake:smear', {}, res),
+    );
+    expect(smearRes.ok).toBe(true);
+
+    const afterSmear = server.socketRuntime.roomManager.getRoomSnapshot(code)!;
+    expect(
+      afterSmear.players
+        .find((p) => p.id === bb.data.playerId)!
+        .statusEffects.some((e) => e.effectType === EFFECT_CAKE_SMEARED),
+    ).toBe(true);
+  });
+
+  it('protects gift privacy until BB opens, broadcasts cake-ball hits, preserves progress on reconnect, and triggers finale', async () => {
+    const cBb = await connectSocket(url);
+    const cFr = await connectSocket(url);
+    clients.push(cBb, cFr);
+
+    const bb = await emitCreate(cBb, 'Maya', 'birthday_boy');
+    if (!bb.ok) throw new Error('create failed');
+    const code = bb.data.roomCode;
+    const fr = await emitJoin(cFr, code, 'Sam', 'friend');
+    if (!fr.ok) throw new Error('join failed');
+
+    const room = server.socketRuntime.roomManager.getRoom(code)!;
+    room.players.get(fr.data.playerId)!.position = { ...PARTY_ZONES.gift_corner.center };
+
+    // Track gift:received broadcast to ensure unopened message is never leaked
+    const receivedGiftPromise = new Promise<GiftSummary>((resolve) => {
+      cBb.once('gift:received', resolve);
+    });
+
+    const sentGift = await new Promise<RoomActionResult<GiftSummary>>((res) =>
+      cFr.emit('gift:send', { message: 'Secret birthday surprise!' }, res),
+    );
+    expect(sentGift.ok).toBe(true);
+    if (!sentGift.ok) return;
+    expect(sentGift.data.message).toBeUndefined();
+
+    const receivedGift = await receivedGiftPromise;
+    expect(receivedGift.message).toBeUndefined();
+
+    // Friend cannot open gift
+    const badOpen = await new Promise<RoomActionResult<GiftOpenedEvent>>((res) =>
+      cFr.emit('gift:open', { giftId: sentGift.data.id }, res),
+    );
+    expect(badOpen.ok).toBe(false);
+
+    // BB disconnects and reconnects -> gift remains safely preserved
+    cBb.disconnect();
+    await waitForSnapshot(cFr, (s) => s.phase === 'paused_birthday_boy_away');
+    const cBb2 = await connectSocket(url);
+    clients.push(cBb2);
+    const restored = await emitReconnect(cBb2, code, bb.data.sessionToken);
+    expect(restored.ok).toBe(true);
+    if (!restored.ok) return;
+    expect(restored.data.snapshot.gifts).toHaveLength(1);
+    expect(restored.data.snapshot.gifts[0].message).toBeUndefined();
+
+    // BB opens gift -> message revealed
+    const opened = await new Promise<RoomActionResult<GiftOpenedEvent>>((res) =>
+      cBb2.emit('gift:open', { giftId: sentGift.data.id }, res),
+    );
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    expect(opened.data.gift.message).toBe('Secret birthday surprise!');
+
+    // Cake-ball throw & hit synchronization
+    room.players.get(fr.data.playerId)!.position = { x: 600, y: 620 };
+    room.players.get(bb.data.playerId)!.position = { x: 660, y: 620 };
+
+    const hitSnapshotPromise = waitForSnapshot(cBb2, (s) =>
+      Boolean(
+        s.players
+          .find((p) => p.id === bb.data.playerId)
+          ?.statusEffects.some((e) => e.effectType === EFFECT_CAKE_HIT),
+      ),
+    );
+    const thrown = await new Promise<RoomActionResult<unknown>>((res) =>
+      cFr.emit('cake:throw', { aimX: 1, aimY: 0 }, res),
+    );
+    expect(thrown.ok).toBe(true);
+    await hitSnapshotPromise;
+
+    // Quick emote broadcast
+    const emoteSeen = new Promise<string>((resolve) => {
+      cBb2.once('emote:broadcast', (e) => resolve(e.emote));
+    });
+    cFr.emit('emote:send', { emote: 'party' }, () => {});
+    expect(await emoteSeen).toBe('party');
   });
 });

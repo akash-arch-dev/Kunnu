@@ -1,8 +1,12 @@
 import {
+  PARTY_ZONES,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  type DjAction,
   type GameEvent,
+  type GiftOpenedEvent,
   type LobbyStatus,
+  type PartyEmote,
   type PlayerRole,
   type RoomActionResult,
   type RoomErrorData,
@@ -10,6 +14,7 @@ import {
   type SessionJoinedData,
 } from '@shared/index.ts';
 import {
+  AudioEngine,
   Camera,
   CollisionSystem,
   EntityManager,
@@ -18,6 +23,10 @@ import {
   NetworkClient,
   Renderer,
   World,
+  computeInteractionEligibility,
+  triggerHaptic,
+  type ActiveEmoteBubble,
+  type AudioSettings,
   type NetworkConnectionState,
 } from './index.ts';
 
@@ -29,11 +38,18 @@ export interface GameControllerCallbacks {
   onEventNotice: (notice: string) => void;
   onSessionExpired: (error: RoomErrorData) => void;
   onRttUpdate: (rttMs: number) => void;
+  onOpenDjModal: () => void;
+  onOpenGiftComposeModal: () => void;
+  onOpenGiftInboxModal: () => void;
+  onGiftRevealed: (event: GiftOpenedEvent) => void;
+  onBannerToast: (toast: { title: string; subtitle?: string; tone: 'gold' | 'cake' | 'gift' | 'fun' }) => void;
+  onAutoplayBlockedChange: (blocked: boolean) => void;
+  onAudioSettingsChange: (settings: AudioSettings) => void;
 }
 
 /**
- * Coordinates the headless Canvas 2D game systems and Socket.IO NetworkClient
- * outside React so rendering, camera following, and movement stay smooth.
+ * Coordinates the Canvas 2D engine, Socket.IO NetworkClient, AudioEngine,
+ * haptics, particle bursts, and interaction triggers outside React.
  */
 export class GameController {
   private readonly world: World;
@@ -43,6 +59,7 @@ export class GameController {
   private readonly inputManager: InputManager;
   private readonly renderer: Renderer;
   private readonly network: NetworkClient;
+  private readonly audio: AudioEngine;
   private readonly loop: GameLoop;
   private readonly callbacks: GameControllerCallbacks;
 
@@ -55,39 +72,201 @@ export class GameController {
   private roomPaused = false;
   private pausedReason: string | null = null;
   private shouldSnapCamera = true;
+  private latestSnapshot: RoomSnapshot | null = null;
+  private localPlayerId: string | null = null;
+  private localRole: PlayerRole | null = null;
+  private emotes: ActiveEmoteBubble[] = [];
+  private cakeUnlockAnimUntil = 0;
+  private cakeCutAnimUntil = 0;
+  private finaleUntil = 0;
+  private cakeAim: { dirX: number; dirY: number } | null = null;
+  private canvasAimPointerId: number | null = null;
+  private canvasPointerCleanup: (() => void) | null = null;
 
   constructor(callbacks: GameControllerCallbacks) {
     this.callbacks = callbacks;
     this.world = new World();
-    this.camera = new Camera(WORLD_WIDTH, WORLD_HEIGHT);
+    this.camera = new Camera(WORLD_WIDTH, WORLD_HEIGHT, 2);
     this.collisionSystem = new CollisionSystem();
     this.entityManager = new EntityManager(this.collisionSystem);
     this.inputManager = new InputManager();
     this.renderer = new Renderer(this.world, this.camera);
     this.network = new NetworkClient();
+    this.audio = new AudioEngine();
+
+    this.audio.setAutoplayListener((blocked) => {
+      this.callbacks.onAutoplayBlockedChange(blocked);
+    });
+
+    this.inputManager.setActionCallbacks({
+      onFirstGesture: () => this.audio.unlock(),
+      onInteract: () => void this.triggerContextInteract(),
+      onThrowCake: () => void this.throwCakeBall(),
+      onEmote: (emote) => void this.sendEmote(emote),
+    });
 
     this.network.setListeners({
-      onConnectionChange: (state) => {
-        this.callbacks.onConnectionChange(state);
-      },
-      onLobbyStatus: (status) => {
-        this.callbacks.onLobbyStatus(status);
-      },
+      onConnectionChange: (state) => this.callbacks.onConnectionChange(state),
+      onLobbyStatus: (status) => this.callbacks.onLobbyStatus(status),
       onSnapshot: (snapshot) => {
+        this.latestSnapshot = snapshot;
         this.roomPaused = snapshot.phase !== 'active';
         this.pausedReason = snapshot.pausedReason;
         this.entityManager.applySnapshot(snapshot);
+        this.audio.syncDjState(snapshot.dj);
         this.callbacks.onSnapshot(snapshot);
       },
-      onGameEvent: (event) => {
-        this.handleGameEvent(event);
+      onGameEvent: (event) => this.handleGameEvent(event),
+      onDjState: (state) => {
+        this.audio.syncDjState(state);
+      },
+      onBalloonPopped: (event) => {
+        this.renderer.spawnBurst(
+          event.position.x,
+          event.position.y - 20,
+          event.containedKey
+            ? ['#ffe073', '#fff6c2', '#f2a65a', '#ffffff']
+            : [event.color, '#fff3cf', '#f2c14e'],
+          event.containedKey ? 28 : 16,
+          event.containedKey ? 175 : 130,
+        );
+        if (event.containedKey) {
+          this.audio.playSfx('key');
+          triggerHaptic('celebrate');
+          this.callbacks.onBannerToast({
+            title: 'Golden Key Found!',
+            subtitle: `${event.poppedByName} found the cake key`,
+            tone: 'gold',
+          });
+        } else {
+          this.audio.playSfx('pop');
+          if (event.poppedByPlayerId === this.localPlayerId) {
+            triggerHaptic('pop');
+          }
+        }
+      },
+      onCakeUnlocked: (event) => {
+        this.cakeUnlockAnimUntil = Date.now() + 900;
+        this.renderer.spawnBurst(
+          PARTY_ZONES.cake_area.center.x,
+          PARTY_ZONES.cake_area.center.y - 10,
+          ['#ffe073', '#fff5dc', '#e48d9e'],
+          26,
+          155,
+        );
+        this.audio.playSfx('unlock');
+        triggerHaptic('celebrate');
+        this.callbacks.onBannerToast({
+          title: 'Cake Unlocked!',
+          subtitle: `${event.unlockedByName} opened the padlock`,
+          tone: 'gold',
+        });
+      },
+      onCakeCut: () => {
+        this.cakeCutAnimUntil = Date.now() + 700;
+        this.renderer.spawnBurst(
+          PARTY_ZONES.cake_area.center.x,
+          PARTY_ZONES.cake_area.center.y - 12,
+          ['#fff4e0', '#f28aa3', '#f2c14e', '#4ea89b'],
+          24,
+          140,
+        );
+        this.audio.playSfx('cut');
+        triggerHaptic('celebrate');
+        this.callbacks.onBannerToast({
+          title: 'Cake Is Cut!',
+          subtitle: `4 fresh slices ready — grab one!`,
+          tone: 'cake',
+        });
+      },
+      onCakeSlicePicked: () => {
+        this.audio.playSfx('slice');
+      },
+      onCakeFed: (event) => {
+        const target = this.latestSnapshot?.players.find((p) => p.id === event.toPlayerId);
+        if (target) {
+          this.renderer.spawnBurst(target.position.x, target.position.y - 24, ['#ff758f', '#ffe5ec', '#f2c14e'], 14, 95);
+        }
+        this.audio.playSfx('feed');
+        this.callbacks.onBannerToast({
+          title: 'Sweet Bite!',
+          subtitle: `${event.fromPlayerName} fed ${event.toPlayerName} cake`,
+          tone: 'cake',
+        });
+      },
+      onCakeSmeared: (event) => {
+        const target = this.latestSnapshot?.players.find((p) => p.id === event.targetPlayerId);
+        if (target) {
+          this.renderer.spawnBurst(target.position.x, target.position.y - 26, ['#fff5e6', '#f28aa3', '#ffe073'], 26, 155);
+        }
+        this.audio.playSfx('smear');
+        if (event.targetPlayerId === this.localPlayerId || event.fromPlayerId === this.localPlayerId) {
+          triggerHaptic('smear');
+        }
+        this.callbacks.onBannerToast({
+          title: 'FROSTING SMEAR!',
+          subtitle: `${event.fromPlayerName} got ${event.targetPlayerName}'s face!`,
+          tone: 'fun',
+        });
+      },
+      onCakeBallHit: (event) => {
+        this.renderer.spawnBurst(event.position.x, event.position.y, ['#fff5e6', '#f28aa3', '#d9483b'], 18, 130);
+        this.audio.playSfx('hit');
+        if (event.targetId === this.localPlayerId) {
+          triggerHaptic('hit');
+        }
+      },
+      onGiftReceived: (gift) => {
+        this.audio.playSfx('gift_send');
+        if (this.localRole === 'birthday_boy') {
+          this.callbacks.onBannerToast({
+            title: 'New Gift Arrived!',
+            subtitle: `From ${gift.senderName} — tap Gifts to open`,
+            tone: 'gift',
+          });
+        }
+      },
+      onGiftOpened: (event) => {
+        this.renderer.spawnBurst(
+          PARTY_ZONES.gift_corner.center.x,
+          PARTY_ZONES.gift_corner.center.y - 16,
+          ['#f2c14e', '#e05a5a', '#4ea89b', '#fff5dc'],
+          24,
+          145,
+        );
+        this.audio.playSfx('gift_open');
+        triggerHaptic('celebrate');
+        this.callbacks.onGiftRevealed(event);
+      },
+      onEmote: (event) => {
+        this.emotes = this.emotes.filter((e) => e.playerId !== event.playerId);
+        this.emotes.push({
+          playerId: event.playerId,
+          emote: event.emote,
+          expiresAt: Date.now() + 2600,
+        });
+      },
+      onFinale: (event) => {
+        this.finaleUntil = Date.now() + 7500;
+        this.renderer.spawnConfettiShower(this.world.width, 45);
+        this.audio.playSfx('finale');
+        triggerHaptic('celebrate');
+        this.callbacks.onBannerToast({
+          title: 'HAPPY BIRTHDAY FINALE!',
+          subtitle: event.reason,
+          tone: 'gold',
+        });
       },
       onSessionRestored: (data) => {
         this.inRoom = true;
+        this.localPlayerId = data.playerId;
+        this.localRole = data.role;
+        this.latestSnapshot = data.snapshot;
         this.roomPaused = data.snapshot.phase !== 'active';
         this.pausedReason = data.snapshot.pausedReason;
         this.entityManager.setLocalPlayerId(data.playerId);
         this.entityManager.applySnapshot(data.snapshot);
+        this.audio.syncDjState(data.snapshot.dj);
         this.shouldSnapCamera = true;
         this.inputManager.setEnabled(true);
         this.callbacks.onSessionChange({
@@ -102,7 +281,8 @@ export class GameController {
         this.exitToMenuState();
         this.callbacks.onSessionExpired(error);
       },
-      onRttUpdate: (rtt) => {
+      onRttUpdate: (rtt, serverOffsetMs) => {
+        this.audio.setServerClockOffset(serverOffsetMs);
         this.callbacks.onRttUpdate(rtt);
       },
     });
@@ -136,11 +316,93 @@ export class GameController {
 
     this.inputManager.attach();
     this.inputManager.setEnabled(this.inRoom);
+    this.bindCanvasAimListeners(canvas);
     this.network.connect();
     this.loop.start();
   }
 
+  private bindCanvasAimListeners(canvas: HTMLCanvasElement): void {
+    this.canvasPointerCleanup?.();
+
+    const updateAimFromPointer = (clientX: number, clientY: number) => {
+      if (!this.inRoom || this.roomPaused || !this.localPlayerId) return;
+      const localPos = this.entityManager.getLocalPosition();
+      if (!localPos) return;
+      const rect = canvas.getBoundingClientRect();
+      const transform = this.camera.computeTransform(this.containerWidth, this.containerHeight);
+      const worldX = (clientX - rect.left - transform.offsetX) / transform.scale;
+      const worldY = (clientY - rect.top - transform.offsetY) / transform.scale;
+      const dx = worldX - localPos.x;
+      const dy = worldY - (localPos.y - 6);
+      const mag = Math.hypot(dx, dy);
+      if (mag > 10) {
+        this.cakeAim = { dirX: dx / mag, dirY: dy / mag };
+      }
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      // Enable direct mouse/pen drag aiming on desktop canvas without interfering with touch joystick
+      if (event.pointerType === 'touch' || event.button !== 0 || !this.inRoom || this.roomPaused) {
+        return;
+      }
+      this.audio.unlock();
+      this.canvasAimPointerId = event.pointerId;
+      try {
+        canvas.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore if capture is unsupported
+      }
+      updateAimFromPointer(event.clientX, event.clientY);
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (this.canvasAimPointerId !== event.pointerId) return;
+      updateAimFromPointer(event.clientX, event.clientY);
+    };
+
+    const onPointerUp = (event: PointerEvent) => {
+      if (this.canvasAimPointerId !== event.pointerId) return;
+      this.canvasAimPointerId = null;
+      const aim = this.cakeAim;
+      this.cakeAim = null;
+      try {
+        if (canvas.hasPointerCapture(event.pointerId)) {
+          canvas.releasePointerCapture(event.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+      if (aim) {
+        void this.throwCakeBall(aim.dirX, aim.dirY);
+      }
+    };
+
+    const onPointerCancel = (event: PointerEvent) => {
+      if (this.canvasAimPointerId !== event.pointerId) return;
+      this.canvasAimPointerId = null;
+      this.cakeAim = null;
+    };
+
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointercancel', onPointerCancel);
+    canvas.addEventListener('lostpointercapture', onPointerCancel);
+
+    this.canvasPointerCleanup = () => {
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointermove', onPointerMove);
+      canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointercancel', onPointerCancel);
+      canvas.removeEventListener('lostpointercapture', onPointerCancel);
+    };
+  }
+
   detachCanvas(): void {
+    this.canvasPointerCleanup?.();
+    this.canvasPointerCleanup = null;
+    this.canvasAimPointerId = null;
+    this.cakeAim = null;
     this.loop.stop();
     this.inputManager.detach();
     this.resizeObserver?.disconnect();
@@ -153,7 +415,42 @@ export class GameController {
     this.inputManager.setTouchVector(x, y);
   }
 
+  setCakeAim(aim: { x: number; y: number } | null): void {
+    if (!aim) {
+      this.cakeAim = null;
+      return;
+    }
+    const mag = Math.hypot(aim.x, aim.y);
+    if (mag < 0.1) {
+      this.cakeAim = null;
+      return;
+    }
+    this.cakeAim = { dirX: aim.x / mag, dirY: aim.y / mag };
+  }
+
+  triggerCelebrationBurst(): void {
+    this.finaleUntil = Math.max(this.finaleUntil, Date.now() + 4500);
+    this.renderer.spawnConfettiShower(this.world.width, 40);
+    this.audio.playSfx('finale');
+    triggerHaptic('celebrate');
+  }
+
+  unlockAudio(): void {
+    this.audio.unlock();
+  }
+
+  getAudioSettings(): AudioSettings {
+    return this.audio.getSettings();
+  }
+
+  updateAudioSettings(partial: Partial<AudioSettings>): void {
+    this.audio.unlock();
+    this.audio.updateSettings(partial);
+    this.callbacks.onAudioSettingsChange(this.audio.getSettings());
+  }
+
   async enterMainRoom(playerName: string, role: PlayerRole): Promise<RoomActionResult<SessionJoinedData>> {
+    this.audio.unlock();
     const result = await this.network.enterMainRoom(playerName, role);
     if (result.ok) {
       this.enterRoom(result.data);
@@ -166,13 +463,124 @@ export class GameController {
     this.exitToMenuState();
   }
 
+  // === DEDICATED GAMEPLAY ACTIONS ===
+
+  async controlDj(action: DjAction): Promise<void> {
+    this.audio.unlock();
+    const res = await this.network.controlDj(action);
+    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async popNearestBalloon(): Promise<void> {
+    this.audio.unlock();
+    const elig = computeInteractionEligibility(this.latestSnapshot, this.localPlayerId);
+    if (!elig.nearestBalloon) return;
+    const res = await this.network.popBalloon(elig.nearestBalloon.id);
+    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async unlockCake(): Promise<void> {
+    this.audio.unlock();
+    const res = await this.network.unlockCake();
+    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async cutCake(): Promise<void> {
+    this.audio.unlock();
+    const res = await this.network.cutCake();
+    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async pickupSlice(): Promise<void> {
+    this.audio.unlock();
+    const res = await this.network.pickupSlice();
+    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async feedNearest(): Promise<void> {
+    this.audio.unlock();
+    const elig = computeInteractionEligibility(this.latestSnapshot, this.localPlayerId);
+    const res = await this.network.feedSlice(elig.feedTarget?.id);
+    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async smearBirthdayBoy(): Promise<void> {
+    this.audio.unlock();
+    const res = await this.network.smearSlice();
+    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async throwCakeBall(aimX?: number, aimY?: number): Promise<void> {
+    if (!this.inRoom || this.roomPaused) return;
+    this.audio.unlock();
+    const res = await this.network.throwCakeBall(aimX, aimY);
+    if (res.ok) {
+      this.audio.playSfx('throw');
+      triggerHaptic('throw');
+    }
+  }
+
+  async sendGift(message: string): Promise<{ ok: true } | { ok: false; message: string }> {
+    this.audio.unlock();
+    const res = await this.network.sendGift(message);
+    if (res.ok) {
+      this.callbacks.onEventNotice('Gift placed on the Gift Table!');
+      return { ok: true };
+    }
+    return { ok: false, message: res.error.message };
+  }
+
+  async openGift(giftId: string): Promise<{ ok: true } | { ok: false; message: string }> {
+    this.audio.unlock();
+    const res = await this.network.openGift(giftId);
+    if (res.ok) return { ok: true };
+    return { ok: false, message: res.error.message };
+  }
+
+  async sendEmote(emote: PartyEmote): Promise<void> {
+    this.audio.unlock();
+    await this.network.sendEmote(emote);
+  }
+
+  /**
+   * Desktop [E] contextual trigger — invokes the exact same dedicated server actions
+   * as the separate Android buttons.
+   */
+  async triggerContextInteract(): Promise<void> {
+    if (!this.inRoom || this.roomPaused) return;
+    const elig = computeInteractionEligibility(this.latestSnapshot, this.localPlayerId);
+    if (elig.canUnlockCake) {
+      await this.unlockCake();
+    } else if (elig.canCutCake) {
+      await this.cutCake();
+    } else if (elig.canTakeSlice) {
+      await this.pickupSlice();
+    } else if (elig.canSmear) {
+      await this.smearBirthdayBoy();
+    } else if (elig.canFeed) {
+      await this.feedNearest();
+    } else if (elig.nearestBalloon) {
+      await this.popNearestBalloon();
+    } else if (elig.nearDj) {
+      this.callbacks.onOpenDjModal();
+    } else if (elig.canSendGift) {
+      this.callbacks.onOpenGiftComposeModal();
+    } else if (elig.canOpenGifts && elig.nearGiftCorner) {
+      this.callbacks.onOpenGiftInboxModal();
+    }
+  }
+
   private enterRoom(data: SessionJoinedData): void {
     this.inRoom = true;
+    this.localPlayerId = data.playerId;
+    this.localRole = data.role;
+    this.latestSnapshot = data.snapshot;
     this.roomPaused = data.snapshot.phase !== 'active';
     this.pausedReason = data.snapshot.pausedReason;
     this.entityManager.clear();
     this.entityManager.setLocalPlayerId(data.playerId);
     this.entityManager.applySnapshot(data.snapshot);
+    this.audio.syncDjState(data.snapshot.dj);
     this.shouldSnapCamera = true;
     this.inputManager.reset();
     this.inputManager.setEnabled(true);
@@ -186,9 +594,16 @@ export class GameController {
 
   private exitToMenuState(): void {
     this.inRoom = false;
+    this.localPlayerId = null;
+    this.localRole = null;
+    this.latestSnapshot = null;
     this.roomPaused = false;
     this.pausedReason = null;
     this.shouldSnapCamera = true;
+    this.emotes = [];
+    this.finaleUntil = 0;
+    this.cakeAim = null;
+    this.canvasAimPointerId = null;
     this.entityManager.clear();
     this.camera.reset();
     this.inputManager.setEnabled(false);
@@ -200,7 +615,17 @@ export class GameController {
   private handleGameEvent(event: GameEvent): void {
     switch (event.type) {
       case 'player:joined':
-        this.callbacks.onEventNotice(`${event.player.name} joined the party.`);
+        if (event.player.role === 'birthday_boy') {
+          this.triggerCelebrationBurst();
+          this.callbacks.onBannerToast({
+            title: `Happy Birthday ${event.player.name}!`,
+            subtitle: 'The Birthday Boy has entered the party!',
+            tone: 'gold',
+          });
+          this.callbacks.onEventNotice(`Happy Birthday ${event.player.name}! The Birthday Boy joined.`);
+        } else {
+          this.callbacks.onEventNotice(`${event.player.name} joined the party.`);
+        }
         break;
       case 'player:left':
         this.callbacks.onEventNotice(`${event.playerName} left the room.`);
@@ -224,6 +649,43 @@ export class GameController {
         this.roomPaused = false;
         this.pausedReason = null;
         this.callbacks.onEventNotice('Birthday Boy is back. Room resumed.');
+        break;
+      case 'dj:updated':
+        this.callbacks.onEventNotice(event.isPlaying ? 'DJ started the music!' : 'DJ paused the music.');
+        break;
+      case 'balloon:popped':
+        this.callbacks.onEventNotice(
+          event.containedKey
+            ? `${event.playerName} discovered the Golden Key!`
+            : `${event.playerName} popped a balloon.`,
+        );
+        break;
+      case 'cake:unlocked':
+        this.callbacks.onEventNotice(`${event.playerName} unlocked the cake!`);
+        break;
+      case 'cake:cut':
+        this.callbacks.onEventNotice(`${event.playerName} cut the birthday cake!`);
+        break;
+      case 'cake:slice_picked':
+        this.callbacks.onEventNotice(`${event.playerName} grabbed a cake slice.`);
+        break;
+      case 'cake:fed':
+        this.callbacks.onEventNotice(`${event.fromName} fed ${event.toName} cake!`);
+        break;
+      case 'cake:smeared':
+        this.callbacks.onEventNotice(`${event.fromName} smeared frosting on ${event.toName}!`);
+        break;
+      case 'cake:hit':
+        this.callbacks.onEventNotice(`${event.fromName} hit ${event.toName} with a cake ball!`);
+        break;
+      case 'gift:received':
+        this.callbacks.onEventNotice(`${event.senderName} left a gift!`);
+        break;
+      case 'gift:opened':
+        this.callbacks.onEventNotice(`Opened a gift from ${event.senderName}!`);
+        break;
+      case 'party:finale':
+        this.callbacks.onEventNotice(event.reason);
         break;
     }
   }
@@ -252,29 +714,61 @@ export class GameController {
         this.shouldSnapCamera = false;
       }
     } else {
-      // Gentle zoomed preview pan across the glowing fireplace, banquet table, and sunset windows.
-      const panX = this.world.width * 0.5 + Math.sin(elapsedMs * 0.00024) * 190;
-      const panY = 300 + Math.sin(elapsedMs * 0.00018) * 68;
+      const panX = this.world.width * 0.5 + Math.sin(elapsedMs * 0.00024) * 260;
+      const panY = 390 + Math.sin(elapsedMs * 0.00018) * 120;
       this.camera.follow({ x: panX, y: panY }, dtMs, false);
     }
 
+    const now = Date.now();
+    if (this.emotes.length > 0) {
+      this.emotes = this.emotes.filter((e) => e.expiresAt > now);
+    }
+
     const entities = this.inRoom ? this.entityManager.getRenderableEntities() : [];
+    const elig = this.inRoom
+      ? computeInteractionEligibility(this.latestSnapshot, this.localPlayerId)
+      : null;
+
     this.renderer.render(
       this.ctx,
       this.containerWidth,
       this.containerHeight,
       entities,
       elapsedMs,
+      dtMs,
       {
         paused: this.inRoom && this.roomPaused,
         pausedReason: this.pausedReason,
         previewMode: !this.inRoom,
+        dynamic: {
+          dj: this.latestSnapshot?.dj ?? null,
+          balloons: this.latestSnapshot?.balloons.items ?? [],
+          cake: this.latestSnapshot?.cake ?? null,
+          gifts: this.latestSnapshot?.gifts ?? [],
+          projectiles: this.latestSnapshot?.projectiles ?? [],
+          highlightedBalloonId: elig?.nearestBalloon?.id ?? null,
+          emotes: this.emotes,
+          prompt: elig?.desktopPrompt ?? null,
+          localRole: this.localRole,
+          cakeUnlockAnimUntil: this.cakeUnlockAnimUntil,
+          cakeCutAnimUntil: this.cakeCutAnimUntil,
+          finaleUntil: this.finaleUntil,
+          aimPreview:
+            this.inRoom && this.cakeAim && this.localPlayerId
+              ? {
+                  playerId: this.localPlayerId,
+                  dirX: this.cakeAim.dirX,
+                  dirY: this.cakeAim.dirY,
+                }
+              : null,
+        },
       },
     );
   }
 
   dispose(): void {
     this.detachCanvas();
+    this.audio.dispose();
     this.network.dispose();
     this.renderer.dispose();
   }

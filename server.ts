@@ -1,15 +1,16 @@
-import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { APP_CONFIG } from './shared/src/config.ts';
 import { createGameServer } from './server/src/httpServer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function start(): Promise<void> {
-  const port = Number.parseInt(process.env.PORT ?? '3000', 10);
-  const isProd = process.env.NODE_ENV === 'production';
+  const port = APP_CONFIG.serverPort;
+  const host = APP_CONFIG.serverHost;
+  const isProd = process.argv.includes('--prod');
   const distDir = path.resolve(__dirname, isProd ? '../dist' : 'dist');
   const altDistDir = path.resolve(process.cwd(), 'dist');
   const staticDir = fs.existsSync(distDir) ? distDir : altDistDir;
@@ -87,8 +88,8 @@ export class ErrorOverlay extends HTMLElement {}
     gameServer.app.use(vite.middlewares);
   }
 
-  const boundPort = await gameServer.listen(port, '0.0.0.0');
-  console.log(`Birthday Party Room server listening on http://0.0.0.0:${boundPort}`);
+  const boundPort = await gameServer.listen(port, host);
+  console.log(`Birthday Party Room server listening on http://${host}:${boundPort}`);
 
   const shutdown = async () => {
     await gameServer.close();

@@ -1,12 +1,23 @@
 import {
   ACTION_RATE_LIMIT_PER_WINDOW,
   ACTION_RATE_WINDOW_MS,
+  APP_CONFIG,
   INPUT_RATE_LIMIT_PER_SECOND,
   INPUT_RATE_WINDOW_MS,
   SIMULATION_TICK_MS,
   SNAPSHOT_BROADCAST_MS,
+  balloonPopPayloadSchema,
+  cakeActionPayloadSchema,
+  cakeFeedPayloadSchema,
+  cakePickupSlicePayloadSchema,
+  cakeSmearPayloadSchema,
+  cakeThrowPayloadSchema,
   createRoomPayloadSchema,
+  djControlPayloadSchema,
+  emoteSendPayloadSchema,
   enterRoomPayloadSchema,
+  giftOpenPayloadSchema,
+  giftSendPayloadSchema,
   joinRoomPayloadSchema,
   playerInputSchema,
   reconnectRoomPayloadSchema,
@@ -29,11 +40,10 @@ export interface GameSocketRuntime {
 }
 
 function resolveAllowedOrigins(configuredOrigin?: string): string[] | boolean {
-  const raw = configuredOrigin ?? process.env.CLIENT_ORIGIN ?? '';
+  const raw = configuredOrigin ?? '';
   const trimmed = raw.trim();
   if (!trimmed) {
-    // Allow same-origin requests and localhost dev origins.
-    return true;
+    return APP_CONFIG.corsOrigin;
   }
   return trimmed
     .split(',')
@@ -41,10 +51,7 @@ function resolveAllowedOrigins(configuredOrigin?: string): string[] | boolean {
     .filter((origin) => origin.length > 0);
 }
 
-function safeAck<T>(
-  callback: unknown,
-  result: RoomActionResult<T>,
-): void {
+function safeAck<T>(callback: unknown, result: RoomActionResult<T>): void {
   if (typeof callback === 'function') {
     (callback as (res: RoomActionResult<T>) => void)(result);
   }
@@ -57,6 +64,7 @@ export function attachGameSocketServer(
     corsOrigin?: string;
     tickMs?: number;
     snapshotMs?: number;
+    forcedKeyBalloonIndex?: number;
   },
 ): GameSocketRuntime {
   const io: TypedSocketServer = new Server(httpServer, {
@@ -65,7 +73,7 @@ export function attachGameSocketServer(
       methods: ['GET', 'POST'],
       credentials: false,
     },
-    maxHttpBufferSize: 16 * 1024, // 16 KB max packet size
+    maxHttpBufferSize: 16 * 1024,
     pingTimeout: 10_000,
     pingInterval: 5_000,
   });
@@ -81,6 +89,7 @@ export function attachGameSocketServer(
 
   const roomManager = new RoomManager({
     reconnectGraceMs: options?.reconnectGraceMs,
+    forcedKeyBalloonIndex: options?.forcedKeyBalloonIndex,
     onEvent: (roomCode, event) => {
       io.to(roomCode).emit('game:event', event);
       io.emit('lobby:status', roomManager.getLobbyStatus());
@@ -91,6 +100,48 @@ export function attachGameSocketServer(
     },
     onLobbyChange: (status) => {
       io.emit('lobby:status', status);
+    },
+    onDjState: (roomCode, state) => {
+      io.to(roomCode).emit('dj:state', state);
+    },
+    onBalloonPopped: (roomCode, event) => {
+      io.to(roomCode).emit('balloon:popped', event);
+    },
+    onCakeUnlocked: (roomCode, event) => {
+      io.to(roomCode).emit('cake:unlocked', event);
+      io.to(roomCode).emit('cake:state', event.cake);
+    },
+    onCakeCut: (roomCode, event) => {
+      io.to(roomCode).emit('cake:cut_result', event);
+      io.to(roomCode).emit('cake:state', event.cake);
+    },
+    onCakeSlicePicked: (roomCode, event) => {
+      io.to(roomCode).emit('cake:slice_picked', event);
+      io.to(roomCode).emit('cake:state', event.cake);
+    },
+    onCakeFed: (roomCode, event) => {
+      io.to(roomCode).emit('cake:fed', event);
+      io.to(roomCode).emit('cake:state', event.cake);
+    },
+    onCakeSmeared: (roomCode, event) => {
+      io.to(roomCode).emit('cake:smeared', event);
+      io.to(roomCode).emit('cake:state', event.cake);
+    },
+    onCakeBallHit: (roomCode, event) => {
+      io.to(roomCode).emit('cake:ball_hit', event);
+    },
+    onGiftReceived: (roomCode, gift) => {
+      // Strictly never contains unopened message text.
+      io.to(roomCode).emit('gift:received', gift);
+    },
+    onGiftOpened: (roomCode, event) => {
+      io.to(roomCode).emit('gift:opened', event);
+    },
+    onEmote: (roomCode, event) => {
+      io.to(roomCode).emit('emote:broadcast', event);
+    },
+    onFinale: (roomCode, event) => {
+      io.to(roomCode).emit('party:finale', event);
     },
   });
 
@@ -118,28 +169,28 @@ export function attachGameSocketServer(
   io.on('connection', (socket) => {
     const rateKey = socket.id;
 
-    // Immediately send live room occupancy so join screen reflects open roles.
-    socket.emit('lobby:status', roomManager.getLobbyStatus());
-
-    socket.on('room:enter', (rawPayload, callback) => {
+    const checkActionRate = <T,>(callback: unknown): boolean => {
       if (!actionLimiter.allow(rateKey)) {
-        safeAck<SessionJoinedData>(callback, {
+        safeAck<T>(callback, {
           ok: false,
           error: { code: 'RATE_LIMITED', message: 'Too many requests. Please wait a moment.' },
         });
-        return;
+        return false;
       }
+      return true;
+    };
 
+    socket.emit('lobby:status', roomManager.getLobbyStatus());
+
+    socket.on('room:enter', (rawPayload, callback) => {
+      if (!checkActionRate<SessionJoinedData>(callback)) return;
       const parsed = enterRoomPayloadSchema.safeParse(rawPayload);
       if (!parsed.success) {
         const firstIssue = parsed.error.issues[0];
         const code = firstIssue?.path[0] === 'playerName' ? 'INVALID_NAME' : 'INVALID_PAYLOAD';
         safeAck<SessionJoinedData>(callback, {
           ok: false,
-          error: {
-            code,
-            message: firstIssue?.message ?? 'Invalid player details.',
-          },
+          error: { code, message: firstIssue?.message ?? 'Invalid player details.' },
         });
         return;
       }
@@ -153,24 +204,14 @@ export function attachGameSocketServer(
     });
 
     socket.on('room:create', (rawPayload, callback) => {
-      if (!actionLimiter.allow(rateKey)) {
-        safeAck<SessionJoinedData>(callback, {
-          ok: false,
-          error: { code: 'RATE_LIMITED', message: 'Too many requests. Please wait a moment.' },
-        });
-        return;
-      }
-
+      if (!checkActionRate<SessionJoinedData>(callback)) return;
       const parsed = createRoomPayloadSchema.safeParse(rawPayload);
       if (!parsed.success) {
         const firstIssue = parsed.error.issues[0];
         const code = firstIssue?.path[0] === 'playerName' ? 'INVALID_NAME' : 'INVALID_PAYLOAD';
         safeAck<SessionJoinedData>(callback, {
           ok: false,
-          error: {
-            code,
-            message: firstIssue?.message ?? 'Invalid room creation details.',
-          },
+          error: { code, message: firstIssue?.message ?? 'Invalid room creation details.' },
         });
         return;
       }
@@ -183,14 +224,7 @@ export function attachGameSocketServer(
     });
 
     socket.on('room:join', (rawPayload, callback) => {
-      if (!actionLimiter.allow(rateKey)) {
-        safeAck<SessionJoinedData>(callback, {
-          ok: false,
-          error: { code: 'RATE_LIMITED', message: 'Too many requests. Please wait a moment.' },
-        });
-        return;
-      }
-
+      if (!checkActionRate<SessionJoinedData>(callback)) return;
       const parsed = joinRoomPayloadSchema.safeParse(rawPayload);
       if (!parsed.success) {
         const firstIssue = parsed.error.issues[0];
@@ -203,10 +237,7 @@ export function attachGameSocketServer(
               : 'INVALID_PAYLOAD';
         safeAck<SessionJoinedData>(callback, {
           ok: false,
-          error: {
-            code,
-            message: firstIssue?.message ?? 'Invalid join details.',
-          },
+          error: { code, message: firstIssue?.message ?? 'Invalid join details.' },
         });
         return;
       }
@@ -224,22 +255,12 @@ export function attachGameSocketServer(
     });
 
     socket.on('room:reconnect', (rawPayload, callback) => {
-      if (!actionLimiter.allow(rateKey)) {
-        safeAck<SessionJoinedData>(callback, {
-          ok: false,
-          error: { code: 'RATE_LIMITED', message: 'Too many reconnect attempts. Please wait.' },
-        });
-        return;
-      }
-
+      if (!checkActionRate<SessionJoinedData>(callback)) return;
       const parsed = reconnectRoomPayloadSchema.safeParse(rawPayload);
       if (!parsed.success) {
         safeAck<SessionJoinedData>(callback, {
           ok: false,
-          error: {
-            code: 'SESSION_EXPIRED',
-            message: 'Invalid reconnect session data.',
-          },
+          error: { code: 'SESSION_EXPIRED', message: 'Invalid reconnect session data.' },
         });
         return;
       }
@@ -266,14 +287,161 @@ export function attachGameSocketServer(
     });
 
     socket.on('player:input', (rawPayload) => {
-      if (!inputLimiter.allow(rateKey)) {
-        return;
-      }
+      if (!inputLimiter.allow(rateKey)) return;
       const parsed = playerInputSchema.safeParse(rawPayload);
+      if (!parsed.success) return;
+      roomManager.enqueueInput(socket.id, parsed.data);
+    });
+
+    // === v0.2 / v0.3 / v1.0 DEDICATED HANDLERS ===
+
+    socket.on('dj:control', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = djControlPayloadSchema.safeParse(rawPayload);
       if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid DJ control command.' },
+        });
         return;
       }
-      roomManager.enqueueInput(socket.id, parsed.data);
+      safeAck(callback, roomManager.controlDj(socket.id, parsed.data.action, parsed.data.eventId));
+    });
+
+    socket.on('balloon:pop', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = balloonPopPayloadSchema.safeParse(rawPayload);
+      if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid balloon request.' },
+        });
+        return;
+      }
+      safeAck(callback, roomManager.popBalloon(socket.id, parsed.data.balloonId, parsed.data.eventId));
+    });
+
+    socket.on('cake:unlock', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = cakeActionPayloadSchema.safeParse(rawPayload ?? {});
+      if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid cake unlock request.' },
+        });
+        return;
+      }
+      safeAck(callback, roomManager.unlockCake(socket.id, parsed.data.eventId));
+    });
+
+    socket.on('cake:cut', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = cakeActionPayloadSchema.safeParse(rawPayload ?? {});
+      if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid cake cut request.' },
+        });
+        return;
+      }
+      safeAck(callback, roomManager.cutCake(socket.id, parsed.data.eventId));
+    });
+
+    socket.on('cake:pickup_slice', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = cakePickupSlicePayloadSchema.safeParse(rawPayload ?? {});
+      if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid slice pickup request.' },
+        });
+        return;
+      }
+      safeAck(callback, roomManager.pickupCakeSlice(socket.id, parsed.data.sliceId, parsed.data.eventId));
+    });
+
+    socket.on('cake:feed', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = cakeFeedPayloadSchema.safeParse(rawPayload ?? {});
+      if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid feed request.' },
+        });
+        return;
+      }
+      safeAck(callback, roomManager.feedCakeSlice(socket.id, parsed.data.targetPlayerId, parsed.data.eventId));
+    });
+
+    socket.on('cake:smear', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = cakeSmearPayloadSchema.safeParse(rawPayload ?? {});
+      if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid smear request.' },
+        });
+        return;
+      }
+      safeAck(callback, roomManager.smearCakeSlice(socket.id, parsed.data.eventId));
+    });
+
+    socket.on('cake:throw', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = cakeThrowPayloadSchema.safeParse(rawPayload ?? {});
+      if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid throw request.' },
+        });
+        return;
+      }
+      safeAck(
+        callback,
+        roomManager.throwCakeBall(socket.id, parsed.data.aimX, parsed.data.aimY, parsed.data.eventId),
+      );
+    });
+
+    socket.on('gift:send', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = giftSendPayloadSchema.safeParse(rawPayload);
+      if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: {
+            code: 'INVALID_PAYLOAD',
+            message: parsed.error.issues[0]?.message ?? 'Invalid gift message.',
+          },
+        });
+        return;
+      }
+      safeAck(callback, roomManager.sendGift(socket.id, parsed.data.message, parsed.data.eventId));
+    });
+
+    socket.on('gift:open', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = giftOpenPayloadSchema.safeParse(rawPayload);
+      if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid gift open request.' },
+        });
+        return;
+      }
+      safeAck(callback, roomManager.openGift(socket.id, parsed.data.giftId, parsed.data.eventId));
+    });
+
+    socket.on('emote:send', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = emoteSendPayloadSchema.safeParse(rawPayload);
+      if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid emote.' },
+        });
+        return;
+      }
+      safeAck(callback, roomManager.sendEmote(socket.id, parsed.data.emote, parsed.data.eventId));
     });
 
     socket.on('client:ping', (rawPayload) => {

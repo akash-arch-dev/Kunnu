@@ -39,7 +39,7 @@ export default defineConfig(() => {
     server: {
       hmr: false as const,
       ws: false as const,
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      watch: null,
     },
     build: {
       outDir: path.resolve(__dirname, 'dist'),

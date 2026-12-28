@@ -1,8 +1,22 @@
-import { PLAYABLE_BOUNDS, TILE_SIZE, WORLD_HEIGHT, WORLD_WIDTH } from './constants.ts';
+import {
+  INTERACTION_RANGE_BALLOON,
+  INTERACTION_RANGE_CAKE,
+  INTERACTION_RANGE_DJ,
+  INTERACTION_RANGE_GIFT,
+  PLAYABLE_BOUNDS,
+  TILE_SIZE,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+} from './constants.ts';
 import type { Rect, Vec2 } from './types.ts';
 
 export type FurnitureKind =
   | 'banquet_table'
+  | 'cake_table'
+  | 'dj_booth'
+  | 'speaker'
+  | 'gift_table'
+  | 'present_pile'
   | 'chair_north'
   | 'chair_south'
   | 'chair_west'
@@ -68,6 +82,16 @@ export interface FramedArtPlacement {
   variant: number;
 }
 
+export type PartyZoneId = 'dj_corner' | 'balloon_area' | 'cake_area' | 'social_area' | 'gift_corner';
+
+export interface PartyZoneDefinition {
+  id: PartyZoneId;
+  label: string;
+  center: Vec2;
+  bounds: Rect;
+  interactionRadius: number;
+}
+
 export interface WorldDefinition {
   width: number;
   height: number;
@@ -78,6 +102,8 @@ export interface WorldDefinition {
     minY: number;
     maxY: number;
   };
+  zones: Record<PartyZoneId, PartyZoneDefinition>;
+  balloonAnchors: Vec2[];
   rugs: RugDecal[];
   windows: WindowPlacement[];
   buntings: BuntingPlacement[];
@@ -86,21 +112,93 @@ export interface WorldDefinition {
   spawnPoints: Vec2[];
 }
 
+export const BALLOON_ANCHORS: Vec2[] = [
+  // 4 x 3 spacious floating balloon cluster inside the upper-right Balloon Area
+  { x: 1188, y: 184 },
+  { x: 1284, y: 176 },
+  { x: 1380, y: 186 },
+  { x: 1476, y: 178 },
+  { x: 1182, y: 266 },
+  { x: 1278, y: 258 },
+  { x: 1378, y: 268 },
+  { x: 1478, y: 260 },
+  { x: 1192, y: 344 },
+  { x: 1288, y: 338 },
+  { x: 1386, y: 346 },
+  { x: 1474, y: 340 },
+];
+
+export const PARTY_ZONES: Record<PartyZoneId, PartyZoneDefinition> = {
+  dj_corner: {
+    id: 'dj_corner',
+    label: 'DJ Corner',
+    center: { x: 204, y: 176 },
+    bounds: { x: 48, y: 100, width: 348, height: 224 },
+    interactionRadius: INTERACTION_RANGE_DJ,
+  },
+  balloon_area: {
+    id: 'balloon_area',
+    label: 'Balloon Area',
+    center: { x: 1330, y: 260 },
+    bounds: { x: 1136, y: 108, width: 416, height: 288 },
+    interactionRadius: INTERACTION_RANGE_BALLOON,
+  },
+  cake_area: {
+    id: 'cake_area',
+    label: 'Cake Area',
+    center: { x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 2 }, // exact center: 800, 480
+    bounds: { x: 644, y: 376, width: 312, height: 212 },
+    interactionRadius: INTERACTION_RANGE_CAKE,
+  },
+  social_area: {
+    id: 'social_area',
+    label: 'Social Area',
+    center: { x: 280, y: 616 },
+    bounds: { x: 56, y: 452, width: 520, height: 396 },
+    interactionRadius: 0,
+  },
+  gift_corner: {
+    id: 'gift_corner',
+    label: 'Gift Corner',
+    center: { x: 1368, y: 742 },
+    bounds: { x: 1180, y: 584, width: 364, height: 312 },
+    interactionRadius: INTERACTION_RANGE_GIFT,
+  },
+};
+
 export const PARTY_ROOM_WORLD: WorldDefinition = {
   width: WORLD_WIDTH,
   height: WORLD_HEIGHT,
   tileSize: TILE_SIZE,
   playableBounds: PLAYABLE_BOUNDS,
+  zones: PARTY_ZONES,
+  balloonAnchors: BALLOON_ANCHORS,
   rugs: [
-    // Grand central banquet carpet
+    // Zone 1: DJ Corner dance floor rug (upper-left)
+    {
+      id: 'rug_dj',
+      rect: { x: 80, y: 116, width: 292, height: 204 },
+      primaryColor: '#37284f',
+      borderColor: '#d9a45b',
+      accentColor: '#e8d8ff',
+    },
+    // Zone 2: Balloon Area pastel-rose rug (upper-right)
+    {
+      id: 'rug_balloons',
+      rect: { x: 1140, y: 128, width: 392, height: 256 },
+      primaryColor: '#4e2f3d',
+      borderColor: '#e0a96b',
+      accentColor: '#f7e6cf',
+    },
+    // Zone 3: Grand central Cake Area carpet (exact room center 800, 480)
     {
       id: 'rug_center',
-      rect: { x: 480, y: 268, width: 640, height: 296 },
+      rect: { x: 604, y: 374, width: 392, height: 212 },
       primaryColor: '#8a3735',
       borderColor: '#d9a45b',
       accentColor: '#f2e0c2',
     },
-    // West fireside lounge rug
+    // Zone 4: West fireside Social Area lounge rug
     {
       id: 'rug_lounge_west',
       rect: { x: 96, y: 468, width: 292, height: 268 },
@@ -108,18 +206,18 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
       borderColor: '#c9a66b',
       accentColor: '#e8d7b9',
     },
-    // East reading & music parlor rug
+    // Zone 5: Gift Corner emerald-plum rug (lower-right)
     {
-      id: 'rug_parlor_east',
-      rect: { x: 1204, y: 468, width: 300, height: 268 },
-      primaryColor: '#4c3e5e',
-      borderColor: '#d1a35a',
-      accentColor: '#efe1c9',
+      id: 'rug_gifts',
+      rect: { x: 1200, y: 616, width: 320, height: 256 },
+      primaryColor: '#3c4b5c',
+      borderColor: '#e6b355',
+      accentColor: '#f4e8d2',
     },
-    // Hearth runner in front of the north fireplace
+    // Hearth runner in front of north fireplace
     {
       id: 'rug_hearth',
-      rect: { x: 704, y: 126, width: 192, height: 84 },
+      rect: { x: 704, y: 126, width: 192, height: 60 },
       primaryColor: '#6d312e',
       borderColor: '#d6a04e',
       accentColor: '#f0dfbe',
@@ -127,7 +225,7 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
     // Grand southern entryway runner & mat
     {
       id: 'rug_entry_runner',
-      rect: { x: 720, y: 696, width: 160, height: 224 },
+      rect: { x: 720, y: 716, width: 160, height: 204 },
       primaryColor: '#5c3c2f',
       borderColor: '#cfa05a',
       accentColor: '#ebd4af',
@@ -155,7 +253,6 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
   ],
   furniture: [
     // === NORTH FEATURE WALL ===
-    // Cozy glowing brick fireplace centered on the north wall
     {
       id: 'fireplace_north',
       kind: 'fireplace',
@@ -163,7 +260,6 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
       collider: { x: 726, y: 92, width: 148, height: 42 },
       sortY: 132,
     },
-    // Standing grandfather clock flanking the fireplace
     {
       id: 'clock_north_left',
       kind: 'grandfather_clock',
@@ -171,7 +267,6 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
       collider: { x: 630, y: 98, width: 38, height: 40 },
       sortY: 138,
     },
-    // Tall bookshelf packed with colorful books flanking the right
     {
       id: 'bookshelf_north_right',
       kind: 'bookshelf',
@@ -179,23 +274,6 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
       collider: { x: 908, y: 96, width: 96, height: 42 },
       sortY: 138,
     },
-    // Upper-left buffet sideboard table
-    {
-      id: 'sideboard_nw',
-      kind: 'sideboard_table',
-      rect: { x: 120, y: 104, width: 204, height: 68 },
-      collider: { x: 124, y: 112, width: 196, height: 52 },
-      sortY: 164,
-    },
-    // Upper-right keepsake console
-    {
-      id: 'console_ne',
-      kind: 'display_console',
-      rect: { x: 1276, y: 104, width: 204, height: 68 },
-      collider: { x: 1280, y: 112, width: 196, height: 52 },
-      sortY: 164,
-    },
-    // Corner bookshelves on far north flanks
     {
       id: 'bookshelf_nw_far',
       kind: 'bookshelf',
@@ -211,89 +289,127 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
       sortY: 138,
     },
 
-    // === GRAND CENTRAL BANQUET TABLE & TUCKED CHAIRS ===
+    // === ZONE 1: DJ CORNER (Upper-Left) ===
+    {
+      id: 'dj_speaker_left',
+      kind: 'speaker',
+      rect: { x: 86, y: 120, width: 38, height: 68 },
+      collider: { x: 88, y: 136, width: 34, height: 48 },
+      sortY: 184,
+      variant: 0,
+    },
+    {
+      id: 'dj_booth_main',
+      kind: 'dj_booth',
+      rect: { x: 134, y: 132, width: 140, height: 64 },
+      collider: { x: 138, y: 142, width: 132, height: 46 },
+      sortY: 192,
+    },
+    {
+      id: 'dj_speaker_right',
+      kind: 'speaker',
+      rect: { x: 284, y: 120, width: 38, height: 68 },
+      collider: { x: 286, y: 136, width: 34, height: 48 },
+      sortY: 184,
+      variant: 1,
+    },
+    {
+      id: 'record_stand_dj',
+      kind: 'record_stand',
+      rect: { x: 332, y: 244, width: 64, height: 52 },
+      collider: { x: 336, y: 254, width: 56, height: 36 },
+      sortY: 290,
+    },
+
+    // === BANQUET DINING TABLE (Social Area North, clear open aisle south before Cake Table) ===
     {
       id: 'banquet_table_main',
       kind: 'banquet_table',
-      rect: { x: 580, y: 344, width: 440, height: 112 },
-      collider: { x: 586, y: 362, width: 428, height: 78 },
-      sortY: 444,
+      rect: { x: 580, y: 214, width: 440, height: 100 },
+      collider: { x: 586, y: 230, width: 428, height: 68 },
+      sortY: 304,
     },
-    // North chairs (overlap cleanly with table collider so players never snag in micro-gaps)
     {
       id: 'chair_n_1',
       kind: 'chair_north',
-      rect: { x: 618, y: 314, width: 34, height: 38 },
-      collider: { x: 622, y: 326, width: 26, height: 44 },
-      sortY: 344,
+      rect: { x: 618, y: 186, width: 34, height: 36 },
+      collider: { x: 622, y: 196, width: 26, height: 44 },
+      sortY: 214,
     },
     {
       id: 'chair_n_2',
       kind: 'chair_north',
-      rect: { x: 726, y: 314, width: 34, height: 38 },
-      collider: { x: 730, y: 326, width: 26, height: 44 },
-      sortY: 344,
+      rect: { x: 726, y: 186, width: 34, height: 36 },
+      collider: { x: 730, y: 196, width: 26, height: 44 },
+      sortY: 214,
     },
     {
       id: 'chair_n_3',
       kind: 'chair_north',
-      rect: { x: 838, y: 314, width: 34, height: 38 },
-      collider: { x: 842, y: 326, width: 26, height: 44 },
-      sortY: 344,
+      rect: { x: 838, y: 186, width: 34, height: 36 },
+      collider: { x: 842, y: 196, width: 26, height: 44 },
+      sortY: 214,
     },
     {
       id: 'chair_n_4',
       kind: 'chair_north',
-      rect: { x: 948, y: 314, width: 34, height: 38 },
-      collider: { x: 952, y: 326, width: 26, height: 44 },
-      sortY: 344,
+      rect: { x: 948, y: 186, width: 34, height: 36 },
+      collider: { x: 952, y: 196, width: 26, height: 44 },
+      sortY: 214,
     },
-    // South chairs (overlap cleanly with table collider)
     {
       id: 'chair_s_1',
       kind: 'chair_south',
-      rect: { x: 618, y: 448, width: 34, height: 42 },
-      collider: { x: 622, y: 434, width: 26, height: 48 },
-      sortY: 484,
+      rect: { x: 618, y: 306, width: 34, height: 38 },
+      collider: { x: 622, y: 292, width: 26, height: 44 },
+      sortY: 338,
     },
     {
       id: 'chair_s_2',
       kind: 'chair_south',
-      rect: { x: 726, y: 448, width: 34, height: 42 },
-      collider: { x: 730, y: 434, width: 26, height: 48 },
-      sortY: 484,
+      rect: { x: 726, y: 306, width: 34, height: 38 },
+      collider: { x: 730, y: 292, width: 26, height: 44 },
+      sortY: 338,
     },
     {
       id: 'chair_s_3',
       kind: 'chair_south',
-      rect: { x: 838, y: 448, width: 34, height: 42 },
-      collider: { x: 842, y: 434, width: 26, height: 48 },
-      sortY: 484,
+      rect: { x: 838, y: 306, width: 34, height: 38 },
+      collider: { x: 842, y: 292, width: 26, height: 44 },
+      sortY: 338,
     },
     {
       id: 'chair_s_4',
       kind: 'chair_south',
-      rect: { x: 948, y: 448, width: 34, height: 42 },
-      collider: { x: 952, y: 434, width: 26, height: 48 },
-      sortY: 484,
+      rect: { x: 948, y: 306, width: 34, height: 38 },
+      collider: { x: 952, y: 292, width: 26, height: 44 },
+      sortY: 338,
     },
-    // West & East head chairs
     {
       id: 'chair_w_1',
       kind: 'chair_west',
-      rect: { x: 540, y: 378, width: 38, height: 44 },
-      collider: { x: 546, y: 388, width: 46, height: 26 },
-      sortY: 416,
+      rect: { x: 540, y: 244, width: 38, height: 42 },
+      collider: { x: 546, y: 254, width: 46, height: 24 },
+      sortY: 280,
     },
     {
       id: 'chair_e_1',
       kind: 'chair_east',
-      rect: { x: 1022, y: 378, width: 38, height: 44 },
-      collider: { x: 1008, y: 388, width: 46, height: 26 },
-      sortY: 416,
+      rect: { x: 1022, y: 244, width: 38, height: 42 },
+      collider: { x: 1008, y: 254, width: 46, height: 24 },
+      sortY: 280,
     },
 
-    // === WEST COZY LOUNGE ===
+    // === ZONE 3: CENTRAL CAKE AREA (Exact Center: 800, 480) ===
+    {
+      id: 'cake_table_center',
+      kind: 'cake_table',
+      rect: { x: 736, y: 440, width: 128, height: 80 },
+      collider: { x: 742, y: 454, width: 116, height: 54 },
+      sortY: 512,
+    },
+
+    // === ZONE 4: WEST SOCIAL LOUNGE ===
     {
       id: 'sofa_west_main',
       kind: 'sofa_lounge',
@@ -315,28 +431,37 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
       collider: { x: 308, y: 598, width: 52, height: 42 },
       sortY: 642,
     },
-
-    // === EAST MUSIC & READING PARLOR ===
     {
-      id: 'loveseat_east',
+      id: 'loveseat_east_mid',
       kind: 'loveseat_east',
-      rect: { x: 1316, y: 504, width: 152, height: 62 },
-      collider: { x: 1320, y: 514, width: 144, height: 44 },
-      sortY: 560,
+      rect: { x: 1364, y: 456, width: 144, height: 60 },
+      collider: { x: 1368, y: 466, width: 136, height: 42 },
+      sortY: 510,
+    },
+
+    // === ZONE 5: GIFT CORNER (Lower-Right) ===
+    {
+      id: 'gift_table_main',
+      kind: 'gift_table',
+      rect: { x: 1280, y: 696, width: 176, height: 74 },
+      collider: { x: 1284, y: 708, width: 168, height: 52 },
+      sortY: 762,
     },
     {
-      id: 'record_stand_east',
-      kind: 'record_stand',
-      rect: { x: 1226, y: 626, width: 68, height: 54 },
-      collider: { x: 1230, y: 636, width: 60, height: 38 },
-      sortY: 674,
+      id: 'present_pile_left',
+      kind: 'present_pile',
+      rect: { x: 1218, y: 794, width: 62, height: 48 },
+      collider: { x: 1222, y: 806, width: 54, height: 32 },
+      sortY: 836,
+      variant: 0,
     },
     {
-      id: 'round_table_east',
-      kind: 'round_table',
-      rect: { x: 1364, y: 626, width: 60, height: 58 },
-      collider: { x: 1370, y: 638, width: 48, height: 38 },
-      sortY: 676,
+      id: 'present_pile_right',
+      kind: 'present_pile',
+      rect: { x: 1424, y: 798, width: 64, height: 48 },
+      collider: { x: 1428, y: 810, width: 56, height: 32 },
+      sortY: 840,
+      variant: 1,
     },
 
     // === SOUTH BISTRO CORNERS & ENTRY FOYER ===
@@ -362,27 +487,6 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
       sortY: 832,
     },
     {
-      id: 'round_table_se',
-      kind: 'round_table',
-      rect: { x: 1138, y: 786, width: 58, height: 56 },
-      collider: { x: 1144, y: 798, width: 46, height: 36 },
-      sortY: 834,
-    },
-    {
-      id: 'bistro_chair_se_l',
-      kind: 'bistro_chair',
-      rect: { x: 1066, y: 798, width: 32, height: 40 },
-      collider: { x: 1070, y: 810, width: 24, height: 22 },
-      sortY: 832,
-    },
-    {
-      id: 'bistro_chair_se_r',
-      kind: 'bistro_chair',
-      rect: { x: 1236, y: 798, width: 32, height: 40 },
-      collider: { x: 1240, y: 810, width: 24, height: 22 },
-      sortY: 832,
-    },
-    {
       id: 'entry_bench_s',
       kind: 'entry_bench',
       rect: { x: 582, y: 848, width: 104, height: 46 },
@@ -401,15 +505,15 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
     {
       id: 'tree_nw',
       kind: 'tall_tree',
-      rect: { x: 46, y: 84, width: 52, height: 82 },
-      collider: { x: 56, y: 132, width: 32, height: 26 },
+      rect: { x: 42, y: 84, width: 52, height: 82 },
+      collider: { x: 52, y: 132, width: 32, height: 26 },
       sortY: 160,
     },
     {
       id: 'tree_ne',
       kind: 'tall_tree',
-      rect: { x: 1502, y: 84, width: 52, height: 82 },
-      collider: { x: 1512, y: 132, width: 32, height: 26 },
+      rect: { x: 1506, y: 84, width: 52, height: 82 },
+      collider: { x: 1516, y: 132, width: 32, height: 26 },
       sortY: 160,
     },
     {
@@ -437,18 +541,10 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
       variant: 1,
     },
     {
-      id: 'plant_mid_e',
-      kind: 'potted_plant',
-      rect: { x: 1510, y: 340, width: 42, height: 54 },
-      collider: { x: 1517, y: 366, width: 28, height: 24 },
-      sortY: 390,
-      variant: 0,
-    },
-    {
       id: 'lamp_nw',
       kind: 'floor_lamp',
-      rect: { x: 332, y: 98, width: 32, height: 64 },
-      collider: { x: 338, y: 138, width: 20, height: 18 },
+      rect: { x: 336, y: 98, width: 32, height: 64 },
+      collider: { x: 342, y: 138, width: 20, height: 18 },
       sortY: 156,
     },
     {
@@ -466,19 +562,19 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
       sortY: 558,
     },
     {
-      id: 'lamp_se_parlor',
+      id: 'lamp_se_gifts',
       kind: 'floor_lamp',
-      rect: { x: 1500, y: 500, width: 32, height: 64 },
-      collider: { x: 1506, y: 540, width: 20, height: 18 },
-      sortY: 558,
+      rect: { x: 1500, y: 636, width: 32, height: 64 },
+      collider: { x: 1506, y: 676, width: 20, height: 18 },
+      sortY: 694,
     },
   ],
-  // Four spacious, welcoming spawn positions around the central foyer below the banquet table
+  // Four spacious spawn positions around the southern central foyer facing the Cake Table at (800, 480)
   spawnPoints: [
-    { x: 800, y: 616 }, // Center facing the grand banquet table
-    { x: 704, y: 656 },
-    { x: 896, y: 656 },
-    { x: 800, y: 716 },
+    { x: 800, y: 626 },
+    { x: 704, y: 664 },
+    { x: 896, y: 664 },
+    { x: 800, y: 724 },
   ],
 };
 

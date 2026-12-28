@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import {
+  BALLOON_COUNT,
+  CAKE_SLICE_COUNT,
+  DJ_TRACKS,
+  GIFT_MAX_PER_ROOM,
+  GIFT_MESSAGE_MAX_LENGTH,
   MAX_PLAYERS_PER_ROOM,
+  PARTY_EMOTES,
   PLAYER_MAX_DT_SECONDS,
   PLAYER_NAME_MAX_LENGTH,
   PLAYER_NAME_MIN_LENGTH,
@@ -12,14 +18,18 @@ import {
 } from './constants.ts';
 
 export const playerRoleSchema = z.enum(['birthday_boy', 'friend']);
-
 export const facingDirectionSchema = z.enum(['up', 'down', 'left', 'right']);
-
 export const animationStateSchema = z.enum(['idle', 'walk']);
-
 export const connectionStatusSchema = z.enum(['connected', 'reconnecting', 'disconnected']);
-
 export const roomPhaseSchema = z.enum(['active', 'paused_birthday_boy_away']);
+
+const idempotencyEventIdSchema = z
+  .string()
+  .trim()
+  .min(4)
+  .max(64)
+  .regex(/^[A-Za-z0-9_-]+$/)
+  .optional();
 
 export const playerNameSchema = z
   .string()
@@ -134,6 +144,133 @@ export const playerSnapshotSchema = z.object({
   lastProcessedInputSeq: z.number().int().min(0),
 });
 
+// === v0.2 / v0.3 / v1.0 ACTION SCHEMAS ===
+
+export const djControlPayloadSchema = z.object({
+  action: z.enum(['play', 'pause', 'next']),
+  eventId: idempotencyEventIdSchema,
+});
+
+export const djStateSchema = z.object({
+  trackIndex: z.number().int().min(0).max(DJ_TRACKS.length - 1),
+  isPlaying: z.boolean(),
+  startedAtServerTime: z.number().finite().nullable(),
+  pausedPositionMs: z.number().finite().min(0),
+  revision: z.number().int().min(0),
+  updatedBy: z.string().max(64).nullable(),
+});
+
+export const balloonPopPayloadSchema = z.object({
+  balloonId: z.string().trim().min(1).max(64),
+  eventId: idempotencyEventIdSchema,
+});
+
+export const balloonPublicSchema = z.object({
+  id: z.string().min(1).max(64),
+  index: z.number().int().min(0).max(BALLOON_COUNT - 1),
+  position: vec2Schema,
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  popped: z.boolean(),
+  poppedByPlayerId: z.string().max(64).nullable(),
+  poppedAt: z.number().finite().nullable(),
+});
+
+export const balloonStateSnapshotSchema = z.object({
+  items: z.array(balloonPublicSchema).length(BALLOON_COUNT),
+  keyDiscovered: z.boolean(),
+  keyPendingForBirthdayBoy: z.boolean(),
+  keyHolderId: z.string().max(64).nullable(),
+});
+
+export const cakeActionPayloadSchema = z.object({
+  eventId: idempotencyEventIdSchema,
+});
+
+export const cakePickupSlicePayloadSchema = z.object({
+  sliceId: z.string().trim().min(1).max(64).optional(),
+  eventId: idempotencyEventIdSchema,
+});
+
+export const cakeFeedPayloadSchema = z.object({
+  targetPlayerId: z.string().trim().min(1).max(64).optional(),
+  eventId: idempotencyEventIdSchema,
+});
+
+export const cakeSmearPayloadSchema = z.object({
+  eventId: idempotencyEventIdSchema,
+});
+
+export const cakeThrowPayloadSchema = z.object({
+  aimX: z.number().finite().min(-1).max(1).optional(),
+  aimY: z.number().finite().min(-1).max(1).optional(),
+  eventId: idempotencyEventIdSchema,
+});
+
+export const cakeSliceSchema = z.object({
+  id: z.string().min(1).max(64),
+  index: z.number().int().min(0).max(CAKE_SLICE_COUNT - 1),
+  status: z.enum(['available', 'held', 'consumed']),
+  holderId: z.string().max(64).nullable(),
+  consumedById: z.string().max(64).nullable(),
+  interactionKind: z.enum(['feed', 'smear']).nullable(),
+});
+
+export const cakeStateSnapshotSchema = z.object({
+  lockState: z.enum(['locked', 'unlocked']),
+  isCut: z.boolean(),
+  unlockedAt: z.number().finite().nullable(),
+  cutAt: z.number().finite().nullable(),
+  slices: z.array(cakeSliceSchema).max(CAKE_SLICE_COUNT),
+});
+
+export const giftMessageSchema = z
+  .string()
+  .transform((value) =>
+    // Strip ASCII control characters except newline/tab so plain text stays clean.
+    value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim(),
+  )
+  .refine((value) => value.length >= 1, 'Please write a birthday message.')
+  .refine(
+    (value) => value.length <= GIFT_MESSAGE_MAX_LENGTH,
+    `Message must be ${GIFT_MESSAGE_MAX_LENGTH} characters or fewer.`,
+  );
+
+export const giftSendPayloadSchema = z.object({
+  message: giftMessageSchema,
+  eventId: idempotencyEventIdSchema,
+});
+
+export const giftOpenPayloadSchema = z.object({
+  giftId: z.string().trim().min(1).max(64),
+  eventId: idempotencyEventIdSchema,
+});
+
+export const giftSummarySchema = z.object({
+  id: z.string().min(1).max(64),
+  senderId: z.string().min(1).max(64),
+  senderName: playerNameSchema,
+  createdAt: z.number().finite(),
+  opened: z.boolean(),
+  openedAt: z.number().finite().nullable(),
+  message: z.string().max(GIFT_MESSAGE_MAX_LENGTH).optional(),
+});
+
+export const cakeBallSnapshotSchema = z.object({
+  id: z.string().min(1).max(64),
+  ownerId: z.string().min(1).max(64),
+  position: vec2Schema,
+  velocity: z.object({
+    x: z.number().finite(),
+    y: z.number().finite(),
+  }),
+  radius: z.number().finite().positive(),
+});
+
+export const emoteSendPayloadSchema = z.object({
+  emote: z.enum(PARTY_EMOTES),
+  eventId: idempotencyEventIdSchema,
+});
+
 export const roomSnapshotSchema = z.object({
   code: roomCodeSchema,
   phase: roomPhaseSchema,
@@ -142,6 +279,12 @@ export const roomSnapshotSchema = z.object({
   tick: z.number().int().min(0),
   serverTime: z.number().finite(),
   players: z.array(playerSnapshotSchema).max(MAX_PLAYERS_PER_ROOM),
+  dj: djStateSchema,
+  balloons: balloonStateSnapshotSchema,
+  cake: cakeStateSnapshotSchema,
+  gifts: z.array(giftSummarySchema).max(GIFT_MAX_PER_ROOM),
+  projectiles: z.array(cakeBallSnapshotSchema).max(32),
+  finaleTriggeredAt: z.number().finite().nullable(),
 });
 
 export const gameEventSchema = z.discriminatedUnion('type', [
@@ -182,6 +325,77 @@ export const gameEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('room:resumed'),
     roomCode: roomCodeSchema,
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('dj:updated'),
+    roomCode: roomCodeSchema,
+    trackIndex: z.number().int().min(0).max(DJ_TRACKS.length - 1),
+    isPlaying: z.boolean(),
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('balloon:popped'),
+    roomCode: roomCodeSchema,
+    playerName: playerNameSchema,
+    containedKey: z.boolean(),
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('cake:unlocked'),
+    roomCode: roomCodeSchema,
+    playerName: playerNameSchema,
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('cake:cut'),
+    roomCode: roomCodeSchema,
+    playerName: playerNameSchema,
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('cake:slice_picked'),
+    roomCode: roomCodeSchema,
+    playerName: playerNameSchema,
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('cake:fed'),
+    roomCode: roomCodeSchema,
+    fromName: playerNameSchema,
+    toName: playerNameSchema,
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('cake:smeared'),
+    roomCode: roomCodeSchema,
+    fromName: playerNameSchema,
+    toName: playerNameSchema,
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('cake:hit'),
+    roomCode: roomCodeSchema,
+    fromName: playerNameSchema,
+    toName: playerNameSchema,
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('gift:received'),
+    roomCode: roomCodeSchema,
+    senderName: playerNameSchema,
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('gift:opened'),
+    roomCode: roomCodeSchema,
+    senderName: playerNameSchema,
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('party:finale'),
+    roomCode: roomCodeSchema,
+    reason: z.string().min(1).max(160),
     timestamp: z.number().finite(),
   }),
 ]);
