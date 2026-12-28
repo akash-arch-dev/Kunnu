@@ -25,6 +25,7 @@ async function start(): Promise<void> {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         hmr: false,
         ws: false,
       },

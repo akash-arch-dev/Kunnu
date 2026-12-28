@@ -37,6 +37,9 @@ export default defineConfig(() => {
       },
     },
     server: {
+      host: '0.0.0.0',
+      port: 3000,
+      allowedHosts: true as const,
       hmr: false as const,
       ws: false as const,
       watch: null,
