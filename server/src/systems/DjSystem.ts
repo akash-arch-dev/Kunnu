@@ -2,17 +2,19 @@ import {
   DJ_TRACKS,
   type DjAction,
   type DjState,
+  type LightingMode,
   type RoomActionResult,
 } from '@shared/index.ts';
 
 /**
  * Authoritative DJ booth state machine.
- * Tracks only playback metadata and timestamps so clients synchronize locally
- * without transmitting audio bytes over Socket.IO.
+ * Tracks only playback metadata, lighting mode, and timestamps so clients
+ * synchronize locally without transmitting audio bytes over Socket.IO.
  */
 export class DjSystem {
   private trackIndex = 0;
   private isPlaying = false;
+  private lightingMode: LightingMode = 'normal';
   private startedAtServerTime: number | null = null;
   private pausedPositionMs = 0;
   private revision = 0;
@@ -24,6 +26,7 @@ export class DjSystem {
       trackIndex: this.trackIndex,
       trackId: track ? track.id : null,
       isPlaying: this.isPlaying,
+      lightingMode: this.lightingMode,
       startedAtServerTime: this.startedAtServerTime,
       pausedPositionMs: Math.max(0, Math.round(this.pausedPositionMs)),
       revision: this.revision,
@@ -43,7 +46,23 @@ export class DjSystem {
     actorName: string,
     now: number,
     trackId?: string,
+    lightingMode?: LightingMode,
   ): RoomActionResult<DjState> {
+    if (action === 'set_lighting') {
+      if (lightingMode !== 'normal' && lightingMode !== 'party' && lightingMode !== 'natural') {
+        return {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Please choose a valid lighting mode.' },
+        };
+      }
+      if (this.lightingMode !== lightingMode) {
+        this.lightingMode = lightingMode;
+        this.revision += 1;
+        this.updatedBy = actorName;
+      }
+      return { ok: true, data: this.getState() };
+    }
+
     if (DJ_TRACKS.length === 0) {
       return { ok: true, data: this.getState() };
     }

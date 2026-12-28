@@ -22,6 +22,7 @@ function isTextInputFocused(target: EventTarget | null): boolean {
 export interface InputActionCallbacks {
   onInteract?: () => void;
   onThrowCake?: () => void;
+  onToggleLights?: () => void;
   onEmote?: (emote: PartyEmote) => void;
   onFirstGesture?: () => void;
 }
@@ -55,6 +56,9 @@ export class InputManager {
       if (event.code === 'KeyE') {
         event.preventDefault();
         this.callbacks.onInteract?.();
+      } else if (event.code === 'KeyL') {
+        event.preventDefault();
+        this.callbacks.onToggleLights?.();
       } else if (event.code === 'Space' || event.code === 'KeyF') {
         event.preventDefault();
         this.callbacks.onThrowCake?.();

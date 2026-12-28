@@ -43,6 +43,7 @@ import {
   type GameEvent,
   type GiftOpenedEvent,
   type GiftSummary,
+  type LightingMode,
   type LobbyStatus,
   type PartyEmote,
   type PartyFinaleEvent,
@@ -864,6 +865,7 @@ export class RoomManager {
     action: DjAction,
     eventId?: string,
     trackId?: string,
+    lightingMode?: LightingMode,
   ): RoomActionResult<DjState> {
     const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
     if (!ctx.ok) return ctx;
@@ -880,7 +882,7 @@ export class RoomManager {
     const cdErr = room.interaction.checkCooldown(player.id, 'dj', COOLDOWN_DJ_MS, now);
     if (cdErr) return { ok: false, error: cdErr };
 
-    const result = room.dj.applyAction(action, player.name, now, trackId);
+    const result = room.dj.applyAction(action, player.name, now, trackId, lightingMode);
     if (!result.ok) {
       return result;
     }
@@ -891,13 +893,23 @@ export class RoomManager {
     room.dirty = true;
 
     this.options.onDjState?.(room.code, nextState);
-    this.options.onEvent?.(room.code, {
-      type: 'dj:updated',
-      roomCode: room.code,
-      trackIndex: nextState.trackIndex,
-      isPlaying: nextState.isPlaying,
-      timestamp: now,
-    });
+    if (action === 'set_lighting') {
+      this.options.onEvent?.(room.code, {
+        type: 'lighting:updated',
+        roomCode: room.code,
+        lightingMode: nextState.lightingMode,
+        playerName: player.name,
+        timestamp: now,
+      });
+    } else {
+      this.options.onEvent?.(room.code, {
+        type: 'dj:updated',
+        roomCode: room.code,
+        trackIndex: nextState.trackIndex,
+        isPlaying: nextState.isPlaying,
+        timestamp: now,
+      });
+    }
     this.pushImmediateSnapshot(room, now);
     return { ok: true, data: nextState };
   }

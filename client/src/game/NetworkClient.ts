@@ -15,6 +15,7 @@ import {
   type GameEvent,
   type GiftOpenedEvent,
   type GiftSummary,
+  type LightingMode,
   type LobbyStatus,
   type PartyEmote,
   type PartyFinaleEvent,
@@ -293,9 +294,13 @@ export class NetworkClient {
     this.socket.emit('player:input', input);
   }
 
-  controlDj(action: DjAction, trackId?: string): Promise<RoomActionResult<DjState>> {
+  controlDj(
+    action: DjAction,
+    trackId?: string,
+    lightingMode?: LightingMode,
+  ): Promise<RoomActionResult<DjState>> {
     return this.emitAction((socket, cb) =>
-      socket.emit('dj:control', { action, trackId, eventId: makeEventId('dj') }, cb),
+      socket.emit('dj:control', { action, trackId, lightingMode, eventId: makeEventId('dj') }, cb),
     );
   }
 

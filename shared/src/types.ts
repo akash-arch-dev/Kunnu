@@ -106,12 +106,16 @@ export interface PlayerSnapshot {
 
 // === DJ SYSTEM ===
 
-export type DjAction = 'play' | 'pause' | 'next' | 'prev' | 'select';
+export type LightingMode = 'normal' | 'party' | 'natural';
+
+export type DjAction = 'play' | 'pause' | 'next' | 'prev' | 'select' | 'set_lighting';
 
 export interface DjState {
   trackIndex: number;
   trackId: string | null;
   isPlaying: boolean;
+  /** Current room lighting mode: warm room lights, party mode (disco + natural), or natural only. */
+  lightingMode: LightingMode;
   /** Server ms timestamp when the current playback segment started/resumed. */
   startedAtServerTime: number | null;
   /** Track elapsed position (ms) when paused or at the moment startedAtServerTime began. */
@@ -124,6 +128,7 @@ export interface DjState {
 export interface DjControlPayload {
   action: DjAction;
   trackId?: string;
+  lightingMode?: LightingMode;
   eventId?: string;
 }
 
@@ -421,6 +426,13 @@ export type GameEvent =
       roomCode: string;
       trackIndex: number;
       isPlaying: boolean;
+      timestamp: number;
+    }
+  | {
+      type: 'lighting:updated';
+      roomCode: string;
+      lightingMode: LightingMode;
+      playerName: string;
       timestamp: number;
     }
   | {

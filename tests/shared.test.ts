@@ -130,6 +130,7 @@ describe('Shared schemas and validation', () => {
         trackIndex: 0,
         trackId: 'sunset_groove',
         isPlaying: false,
+        lightingMode: 'normal',
         startedAtServerTime: null,
         pausedPositionMs: 0,
         revision: 0,

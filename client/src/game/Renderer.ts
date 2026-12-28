@@ -123,6 +123,10 @@ export class Renderer {
   private shakeUntil = 0;
   private shakeDurationMs = 1;
   private shakeStrength = 0;
+  private readonly lightmapCanvas: HTMLCanvasElement | null = null;
+  private readonly lightmapCtx: CanvasRenderingContext2D | null = null;
+  private darknessAlpha = 0;
+  private partyLightsAlpha = 0;
 
   constructor(world: World, camera: Camera) {
     this.world = world;
@@ -131,6 +135,13 @@ export class Renderer {
       buildCharacterSpriteSheet(color, role),
     );
     this.staticWorldCanvas = buildStaticWorldCanvas();
+    if (typeof document !== 'undefined') {
+      const lm = document.createElement('canvas');
+      lm.width = Math.max(1, Math.floor(this.world.width * 0.5));
+      lm.height = Math.max(1, Math.floor(this.world.height * 0.5));
+      this.lightmapCanvas = lm;
+      this.lightmapCtx = lm.getContext('2d');
+    }
 
     // Pre-allocate object pool to minimize GC pauses on Android browsers.
     for (let i = 0; i < MAX_PARTICLES; i++) {
@@ -319,21 +330,52 @@ export class Renderer {
     ctx.scale(transform.scale, transform.scale);
     ctx.imageSmoothingEnabled = false;
 
+    // Smoothly transition lighting levels (normal <-> party <-> natural)
+    const lightingMode = options?.previewMode ? 'normal' : (dynamic?.dj?.lightingMode ?? 'normal');
+    const targetDark = lightingMode === 'normal' ? 0 : 1;
+    const targetParty = lightingMode === 'party' ? 1 : 0;
+    const lerpRate = Math.min(1, Math.max(0.04, dtMs / 240));
+    this.darknessAlpha += (targetDark - this.darknessAlpha) * lerpRate;
+    this.partyLightsAlpha += (targetParty - this.partyLightsAlpha) * lerpRate;
+    if (Math.abs(this.darknessAlpha - targetDark) < 0.005) this.darknessAlpha = targetDark;
+    if (Math.abs(this.partyLightsAlpha - targetParty) < 0.005) this.partyLightsAlpha = targetParty;
+
     // Layer 1: Pre-rendered static room
     ctx.drawImage(this.staticWorldCanvas, 0, 0);
 
-    // Layer 2: Sunbeams, lamp glows, fireplace warmth, reactive DJ dance pulse
-    this.drawAmbientLighting(ctx, elapsedMs, dynamic?.dj ?? null);
+    // Layer 1b: Night-sky moonlit window override when room lights are shut off
+    if (this.darknessAlpha > 0.01) {
+      this.drawNightWindows(ctx, elapsedMs, this.darknessAlpha);
+    }
+
+    // Layer 1c: Wall-mounted light switch panel beside the DJ booth
+    this.drawDjLightSwitch(ctx, elapsedMs, lightingMode, Boolean(dynamic?.prompt && !options?.previewMode));
+
+    // Layer 2: Sunbeams/moonbeams, lamp glows (off in dark modes), fireplace warmth, reactive DJ dance pulse
+    this.drawAmbientLighting(
+      ctx,
+      elapsedMs,
+      dynamic?.dj ?? null,
+      this.darknessAlpha,
+      this.partyLightsAlpha,
+    );
 
     // Layer 3: Y-sorted furniture props, floating balloons, cake, gifts & players
     const drawQueue: DrawableItem[] = [];
+    const postLightmapOverlays: Array<(targetCtx: CanvasRenderingContext2D) => void> = [];
 
     for (const prop of this.world.sortedFurniture) {
       drawQueue.push({
         sortY: prop.sortY,
         draw: (targetCtx) => {
           drawFurnitureProp(targetCtx, prop);
-          if (prop.kind === 'fireplace') {
+          if (prop.kind === 'floor_lamp' && this.darknessAlpha > 0.05) {
+            // Subtle dimmed lampshade tint so floor lamps visually appear turned off
+            targetCtx.save();
+            targetCtx.fillStyle = `rgba(26, 22, 38, ${0.58 * this.darknessAlpha})`;
+            targetCtx.fillRect(prop.rect.x + 4, prop.rect.y + 4, 24, 20);
+            targetCtx.restore();
+          } else if (prop.kind === 'fireplace') {
             this.drawFireplaceFlames(targetCtx, prop.rect.x, prop.rect.y, elapsedMs);
           } else if (prop.kind === 'grandfather_clock') {
             this.drawClockPendulum(targetCtx, prop.rect.x, prop.rect.y, elapsedMs);
@@ -405,7 +447,15 @@ export class Renderer {
       drawQueue.push({
         sortY: entity.position.y,
         draw: (targetCtx) =>
-          this.drawPlayer(targetCtx, entity, elapsedMs, bubble, throwUntil > now, flashUntil > now),
+          this.drawPlayer(
+            targetCtx,
+            entity,
+            elapsedMs,
+            bubble,
+            throwUntil > now,
+            flashUntil > now,
+            postLightmapOverlays,
+          ),
       });
     }
 
@@ -414,7 +464,7 @@ export class Renderer {
       drawQueue[i].draw(ctx);
     }
 
-    // Layer 4: Cake aim dotted trajectory line, flying cake-ball projectiles & particles
+    // Layer 4a: Cake aim dotted trajectory line & flying cake-ball projectiles
     if (dynamic?.aimPreview && !options?.previewMode && !options?.paused) {
       this.drawCakeAimLine(ctx, entities, dynamic.aimPreview, elapsedMs);
     }
@@ -423,20 +473,43 @@ export class Renderer {
         this.drawCakeBall(ctx, ball, elapsedMs);
       }
     }
-    this.drawParticles(ctx);
-    this.drawFloatingTexts(ctx);
 
-    // Layer 5: Drifting dust motes, bunting & fairy lights
-    this.drawSunbeamDustMotes(ctx, elapsedMs);
-    this.drawBuntingAndLights(ctx, elapsedMs);
+    // Layer 4b: Dynamic night darkness lightmap + natural candlelight/moonlight + party spotlights
+    if (this.darknessAlpha > 0.01) {
+      this.drawDarknessLightmap(
+        ctx,
+        elapsedMs,
+        entities,
+        dynamic?.dj ?? null,
+        dynamic?.tv ?? null,
+        dynamic?.cake ?? null,
+        this.darknessAlpha,
+        this.partyLightsAlpha,
+      );
+      this.drawNaturalEmissiveGlows(ctx, elapsedMs, dynamic?.cake ?? null, this.darknessAlpha);
+    }
+    if (this.partyLightsAlpha > 0.01) {
+      this.drawPartySpotlights(ctx, elapsedMs, dynamic?.dj ?? null, this.partyLightsAlpha);
+    }
+
+    // Layer 5: Drifting dust motes, bunting & fairy/party lights
+    this.drawSunbeamDustMotes(ctx, elapsedMs, this.darknessAlpha);
+    this.drawBuntingAndLights(ctx, elapsedMs, dynamic?.dj ?? null, this.darknessAlpha, this.partyLightsAlpha);
+
+    // Layer 5b: Crisp post-lightmap particles, player name tags, emote bubbles & floating impact text
+    this.drawParticles(ctx);
+    for (let i = 0; i < postLightmapOverlays.length; i++) {
+      postLightmapOverlays[i](ctx);
+    }
+    this.drawFloatingTexts(ctx);
 
     // Layer 6: Contextual world-space prompt pill (for desktop `[E] ...`)
     if (dynamic?.prompt && !options?.previewMode && !options?.paused) {
       this.drawWorldPrompt(ctx, dynamic.prompt, elapsedMs);
     }
 
-    // Layer 7: Subtle warm vignette
-    this.drawWarmVignette(ctx);
+    // Layer 7: Subtle warm vignette (deeper midnight tint when room lights are off)
+    this.drawWarmVignette(ctx, this.darknessAlpha);
 
     if (options?.paused && !options?.previewMode) {
       ctx.fillStyle = 'rgba(22, 14, 10, 0.42)';
@@ -446,34 +519,159 @@ export class Renderer {
     ctx.restore();
   }
 
+  private drawNightWindows(
+    ctx: CanvasRenderingContext2D,
+    elapsedMs: number,
+    alpha: number,
+  ): void {
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+    const windows = this.world.definition.windows;
+    for (let i = 0; i < windows.length; i++) {
+      const win = windows[i];
+      // Deep midnight sky gradient
+      const sky = ctx.createLinearGradient(0, win.y, 0, win.y + win.height);
+      sky.addColorStop(0, '#091126');
+      sky.addColorStop(0.6, '#14264d');
+      sky.addColorStop(1, '#223e73');
+      ctx.fillStyle = sky;
+      ctx.fillRect(win.x, win.y, win.width, win.height);
+
+      // Nighttime tree/hill silhouettes
+      ctx.fillStyle = '#0c1528';
+      ctx.fillRect(win.x, win.y + win.height - 15, win.width, 15);
+      ctx.fillRect(win.x + 14, win.y + win.height - 21, 32, 7);
+      ctx.fillRect(win.x + 62, win.y + win.height - 19, 28, 5);
+
+      // Twinkling pixel stars
+      const twinkleA = 0.55 + 0.45 * Math.sin(elapsedMs * 0.0024 + i * 1.9);
+      const twinkleB = 0.55 + 0.45 * Math.sin(elapsedMs * 0.0031 + i * 2.7 + 1);
+      ctx.fillStyle = `rgba(225, 240, 255, ${twinkleA})`;
+      ctx.fillRect(win.x + 18, win.y + 8, 2, 2);
+      ctx.fillRect(win.x + 76, win.y + 18, 2, 2);
+      ctx.fillStyle = `rgba(210, 230, 255, ${twinkleB})`;
+      ctx.fillRect(win.x + 42, win.y + 16, 2, 2);
+      ctx.fillRect(win.x + 88, win.y + 9, 2, 2);
+
+      // Luminous pixel full moon visible in the upper-right & inner-left windows
+      if (i === 1 || i === 2) {
+        const mx = win.x + (i === 1 ? 74 : 28);
+        const my = win.y + 15;
+        const mGlow = ctx.createRadialGradient(mx + 4, my + 4, 2, mx + 4, my + 4, 22);
+        mGlow.addColorStop(0, 'rgba(205, 228, 255, 0.55)');
+        mGlow.addColorStop(1, 'rgba(130, 175, 255, 0)');
+        ctx.fillStyle = mGlow;
+        ctx.beginPath();
+        ctx.arc(mx + 4, my + 4, 22, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#e7f2ff';
+        ctx.fillRect(mx, my + 2, 10, 8);
+        ctx.fillRect(mx + 2, my, 6, 12);
+        ctx.fillStyle = '#c4daf7';
+        ctx.fillRect(mx + 2, my + 4, 3, 2);
+        ctx.fillRect(mx + 6, my + 7, 2, 2);
+      }
+
+      // Redraw mullions over night pane
+      ctx.fillStyle = '#402619';
+      ctx.fillRect(win.x + Math.floor(win.width / 2) - 2, win.y, 4, win.height);
+      ctx.fillRect(win.x, win.y + Math.floor(win.height / 2) - 2, win.width, 4);
+
+      // Moon-tinted sheer curtains
+      ctx.fillStyle = 'rgba(176, 198, 232, 0.52)';
+      ctx.fillRect(win.x, win.y, 13, win.height);
+      ctx.fillRect(win.x + win.width - 13, win.y, 13, win.height);
+      ctx.fillStyle = 'rgba(128, 152, 194, 0.44)';
+      ctx.fillRect(win.x + 4, win.y, 2, win.height);
+      ctx.fillRect(win.x + win.width - 7, win.y, 2, win.height);
+    }
+    ctx.restore();
+  }
+
+  private drawDjLightSwitch(
+    ctx: CanvasRenderingContext2D,
+    elapsedMs: number,
+    mode: 'normal' | 'party' | 'natural',
+    _hasPrompt: boolean,
+  ): void {
+    // Wall-mounted party lights control panel right next to the DJ booth / right speaker
+    const x = 318;
+    const y = 44;
+    ctx.save();
+    ctx.fillStyle = '#241814';
+    ctx.fillRect(x, y, 26, 30);
+    ctx.fillStyle = '#4b362d';
+    ctx.fillRect(x + 2, y + 2, 22, 26);
+
+    // Switch rocker plate
+    ctx.fillStyle = '#d8cbb8';
+    ctx.fillRect(x + 7, y + 11, 12, 12);
+    ctx.fillStyle = mode === 'normal' ? '#f5ead6' : '#8e869c';
+    ctx.fillRect(x + 9, mode === 'normal' ? y + 12 : y + 17, 8, 5);
+
+    // Mode status LED
+    const pulse = Math.sin(elapsedMs * 0.008) > 0;
+    const ledColor =
+      mode === 'normal'
+        ? '#ffd97d'
+        : mode === 'party'
+          ? pulse
+            ? '#ff5ccf'
+            : '#4ae3d4'
+          : '#8fbaff';
+    ctx.fillStyle = ledColor;
+    ctx.fillRect(x + 10, y + 5, 6, 4);
+
+    if (mode !== 'normal') {
+      ctx.fillStyle =
+        mode === 'party'
+          ? pulse
+            ? 'rgba(255, 92, 207, 0.35)'
+            : 'rgba(74, 227, 212, 0.35)'
+          : 'rgba(143, 186, 255, 0.3)';
+      ctx.beginPath();
+      ctx.arc(x + 13, y + 7, 10, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   private drawAmbientLighting(
     ctx: CanvasRenderingContext2D,
     elapsedMs: number,
     dj: DjState | null,
+    darknessAlpha: number,
+    partyAlpha: number,
   ): void {
     const wallBottom = PLAYABLE_BOUNDS.minY;
+    const dayFactor = clamp(1 - darknessAlpha, 0, 1);
 
-    // Warm sunset window beams
-    for (const win of this.world.definition.windows) {
-      const grad = ctx.createLinearGradient(win.x, wallBottom, win.x + 34, wallBottom + 168);
-      grad.addColorStop(0, 'rgba(255, 214, 138, 0.22)');
-      grad.addColorStop(1, 'rgba(255, 214, 138, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.moveTo(win.x + 4, wallBottom);
-      ctx.lineTo(win.x + win.width - 4, wallBottom);
-      ctx.lineTo(win.x + win.width + 32, wallBottom + 168);
-      ctx.lineTo(win.x - 10, wallBottom + 168);
-      ctx.closePath();
-      ctx.fill();
+    // Warm sunset window beams (fades out as room lights turn off into night)
+    if (dayFactor > 0.01) {
+      for (const win of this.world.definition.windows) {
+        const grad = ctx.createLinearGradient(win.x, wallBottom, win.x + 34, wallBottom + 168);
+        grad.addColorStop(0, `rgba(255, 214, 138, ${0.22 * dayFactor})`);
+        grad.addColorStop(1, 'rgba(255, 214, 138, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(win.x + 4, wallBottom);
+        ctx.lineTo(win.x + win.width - 4, wallBottom);
+        ctx.lineTo(win.x + win.width + 32, wallBottom + 168);
+        ctx.lineTo(win.x - 10, wallBottom + 168);
+        ctx.closePath();
+        ctx.fill();
+      }
     }
 
-    // Reactive DJ booth light pools when music is playing
-    if (dj?.isPlaying) {
-      const bpm = DJ_TRACKS[dj.trackIndex]?.bpm ?? 120;
+    // Reactive DJ booth light pools when music is playing (or when party lights are on)
+    const showDjPools = Boolean(dj?.isPlaying) || partyAlpha > 0.05;
+    if (showDjPools && (dayFactor > 0.2 || partyAlpha > 0.05)) {
+      const bpm = DJ_TRACKS[dj?.trackIndex ?? 0]?.bpm ?? 120;
       const beat = Math.abs(Math.sin((elapsedMs / 1000) * (bpm / 60) * Math.PI));
+      const poolStrength = dj?.isPlaying ? 1 : partyAlpha * 0.85;
       const poolA = ctx.createRadialGradient(170, 224, 12, 170, 224, 125 + beat * 36);
-      poolA.addColorStop(0, `rgba(180, 93, 240, ${0.24 + beat * 0.16})`);
+      poolA.addColorStop(0, `rgba(180, 93, 240, ${(0.24 + beat * 0.16) * poolStrength})`);
       poolA.addColorStop(1, 'rgba(180, 93, 240, 0)');
       ctx.fillStyle = poolA;
       ctx.beginPath();
@@ -481,7 +679,7 @@ export class Renderer {
       ctx.fill();
 
       const poolB = ctx.createRadialGradient(258, 228, 10, 258, 228, 100 + beat * 28);
-      poolB.addColorStop(0, `rgba(74, 227, 212, ${0.20 + beat * 0.14})`);
+      poolB.addColorStop(0, `rgba(74, 227, 212, ${(0.2 + beat * 0.14) * poolStrength})`);
       poolB.addColorStop(1, 'rgba(74, 227, 212, 0)');
       ctx.fillStyle = poolB;
       ctx.beginPath();
@@ -489,15 +687,15 @@ export class Renderer {
       ctx.fill();
     }
 
-    // Crackling fireplace floor warmth
+    // Crackling fireplace floor warmth (always glowing, stronger feel in dark modes)
     const fireplace = this.world.definition.furniture.find((item) => item.kind === 'fireplace');
     if (fireplace) {
       const flicker = 0.9 + Math.sin(elapsedMs * 0.011) * 0.06 + Math.cos(elapsedMs * 0.019) * 0.04;
       const fx = fireplace.rect.x + fireplace.rect.width * 0.5;
       const fy = fireplace.rect.y + 106;
       const fireGlow = ctx.createRadialGradient(fx, fy, 10, fx, fy, 155 * flicker);
-      fireGlow.addColorStop(0, 'rgba(255, 168, 76, 0.34)');
-      fireGlow.addColorStop(0.5, 'rgba(235, 118, 48, 0.14)');
+      fireGlow.addColorStop(0, `rgba(255, 168, 76, ${0.34 + darknessAlpha * 0.14})`);
+      fireGlow.addColorStop(0.5, 'rgba(235, 118, 48, 0.16)');
       fireGlow.addColorStop(1, 'rgba(235, 118, 48, 0)');
       ctx.fillStyle = fireGlow;
       ctx.beginPath();
@@ -505,22 +703,360 @@ export class Renderer {
       ctx.fill();
     }
 
-    // Gentle floor lamp glow pools
-    const pulse = 0.94 + Math.sin(elapsedMs * 0.0022) * 0.06;
-    const lamps = this.world.definition.furniture.filter((item) => item.kind === 'floor_lamp');
-    for (const lamp of lamps) {
-      const cx = lamp.rect.x + lamp.rect.width * 0.5;
-      const cy = lamp.rect.y + 18;
-      const radius = 98 * pulse;
-      const glow = ctx.createRadialGradient(cx, cy, 8, cx, cy, radius);
-      glow.addColorStop(0, 'rgba(255, 224, 140, 0.32)');
-      glow.addColorStop(0.55, 'rgba(255, 198, 108, 0.12)');
-      glow.addColorStop(1, 'rgba(255, 198, 108, 0)');
-      ctx.fillStyle = glow;
+    // Gentle floor lamp glow pools (shut off when room lights are down!)
+    if (dayFactor > 0.01) {
+      const pulse = 0.94 + Math.sin(elapsedMs * 0.0022) * 0.06;
+      const lamps = this.world.definition.furniture.filter((item) => item.kind === 'floor_lamp');
+      for (const lamp of lamps) {
+        const cx = lamp.rect.x + lamp.rect.width * 0.5;
+        const cy = lamp.rect.y + 18;
+        const radius = 98 * pulse;
+        const glow = ctx.createRadialGradient(cx, cy, 8, cx, cy, radius);
+        glow.addColorStop(0, `rgba(255, 224, 140, ${0.32 * dayFactor})`);
+        glow.addColorStop(0.55, `rgba(255, 198, 108, ${0.12 * dayFactor})`);
+        glow.addColorStop(1, 'rgba(255, 198, 108, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  private drawDarknessLightmap(
+    ctx: CanvasRenderingContext2D,
+    elapsedMs: number,
+    entities: readonly RenderableEntity[],
+    dj: DjState | null,
+    tv: TvState | null,
+    cake: CakeStateSnapshot | null,
+    darknessAlpha: number,
+    partyAlpha: number,
+  ): void {
+    const lm = this.lightmapCanvas;
+    const lctx = this.lightmapCtx;
+    if (!lm || !lctx) return;
+
+    const sx = lm.width / this.world.width;
+    const sy = lm.height / this.world.height;
+
+    const punchRadial = (x: number, y: number, r: number, strength = 1) => {
+      const gx = x * sx;
+      const gy = y * sy;
+      const gr = r * sx;
+      const grad = lctx.createRadialGradient(gx, gy, gr * 0.08, gx, gy, gr);
+      grad.addColorStop(0, `rgba(0, 0, 0, ${clamp(strength, 0, 1)})`);
+      grad.addColorStop(0.55, `rgba(0, 0, 0, ${clamp(strength * 0.52, 0, 1)})`);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      lctx.fillStyle = grad;
+      lctx.beginPath();
+      lctx.arc(gx, gy, gr, 0, Math.PI * 2);
+      lctx.fill();
+    };
+
+    lctx.save();
+    lctx.globalCompositeOperation = 'source-over';
+    lctx.clearRect(0, 0, lm.width, lm.height);
+
+    // Rich midnight darkness tint (slightly deeper indigo in pure natural mode)
+    const baseOpacity = partyAlpha > 0.2 ? 0.72 : 0.78;
+    const fillColor =
+      partyAlpha > 0.2
+        ? `rgba(11, 8, 28, ${baseOpacity * darknessAlpha})`
+        : `rgba(8, 13, 32, ${baseOpacity * darknessAlpha})`;
+    lctx.fillStyle = fillColor;
+    lctx.fillRect(0, 0, lm.width, lm.height);
+
+    // Punch out light openings so natural lights, fire, candles, moonlight & party beams shine through
+    lctx.globalCompositeOperation = 'destination-out';
+
+    // 1. Moonlight window panes & diagonal floor shafts
+    const wallBottom = PLAYABLE_BOUNDS.minY;
+    for (const win of this.world.definition.windows) {
+      const winGrad = lctx.createLinearGradient(
+        (win.x + win.width * 0.5) * sx,
+        win.y * sy,
+        (win.x + win.width * 0.5 + 24) * sx,
+        (wallBottom + 235) * sy,
+      );
+      winGrad.addColorStop(0, 'rgba(0, 0, 0, 0.92)');
+      winGrad.addColorStop(0.32, 'rgba(0, 0, 0, 0.68)');
+      winGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      lctx.fillStyle = winGrad;
+      lctx.beginPath();
+      lctx.moveTo(win.x * sx, win.y * sy);
+      lctx.lineTo((win.x + win.width) * sx, win.y * sy);
+      lctx.lineTo((win.x + win.width + 64) * sx, (wallBottom + 235) * sy);
+      lctx.lineTo((win.x - 18) * sx, (wallBottom + 235) * sy);
+      lctx.closePath();
+      lctx.fill();
+    }
+
+    // 2. Crackling fireplace hearth + mantle candles
+    const flicker = 0.92 + Math.sin(elapsedMs * 0.011) * 0.05 + Math.cos(elapsedMs * 0.017) * 0.03;
+    const fireplace = this.world.definition.furniture.find((item) => item.kind === 'fireplace');
+    if (fireplace) {
+      const fx = fireplace.rect.x + fireplace.rect.width * 0.5;
+      const fy = fireplace.rect.y + 84;
+      punchRadial(fx, fy, 245 * flicker, 0.96);
+      punchRadial(fx, fy + 64, 170 * flicker, 0.65);
+      punchRadial(fireplace.rect.x + 21, fireplace.rect.y + 20, 62 * flicker, 0.72);
+      punchRadial(fireplace.rect.x + 139, fireplace.rect.y + 20, 62 * flicker, 0.72);
+    }
+
+    // 3. Banquet table twin brass candles
+    const banquet = this.world.definition.furniture.find((item) => item.kind === 'banquet_table');
+    if (banquet) {
+      const cFlicker = 0.93 + Math.sin(elapsedMs * 0.012) * 0.07;
+      punchRadial(banquet.rect.x + 113, banquet.rect.y + 18, 138 * cFlicker, 0.88);
+      punchRadial(banquet.rect.x + banquet.rect.width - 111, banquet.rect.y + 18, 138 * cFlicker, 0.88);
+    }
+
+    // 4. Birthday cake candles (warm centerpiece glow while uncut)
+    const cakeTable = this.world.definition.furniture.find((item) => item.kind === 'cake_table');
+    if (cakeTable) {
+      const cx = cakeTable.rect.x + cakeTable.rect.width * 0.5;
+      const cy = cakeTable.rect.y + 12;
+      if (!cake?.isCut) {
+        const kFlicker = 0.92 + Math.sin(elapsedMs * 0.015) * 0.08;
+        punchRadial(cx, cy, 138 * kFlicker, 0.9);
+      } else {
+        punchRadial(cx, cy + 12, 68, 0.35);
+      }
+    }
+
+    // 5. Shared TV gentle screen glow if turned on
+    if (tv?.isOn) {
+      const tvStand = this.world.definition.furniture.find((item) => item.kind === 'tv_stand');
+      if (tvStand) {
+        punchRadial(tvStand.rect.x + tvStand.rect.width * 0.5, tvStand.rect.y + 40, 148, 0.65);
+      }
+    }
+
+    // 6. DJ booth console LEDs (stays subtly visible so you can find the controls)
+    punchRadial(204, 166, 94, partyAlpha > 0.1 ? 0.85 : 0.42);
+
+    // 7. Gentle readability aura around each connected player
+    for (let i = 0; i < entities.length; i++) {
+      const e = entities[i];
+      punchRadial(e.position.x, e.position.y - 16, 76, 0.28);
+    }
+
+    // 8. Party mode sweeping spotlight cutouts
+    if (partyAlpha > 0.02) {
+      const bpm = DJ_TRACKS[dj?.trackIndex ?? 0]?.bpm ?? 120;
+      const speed = (dj?.isPlaying ? bpm / 60 : 0.7) * 0.9;
+      const t = (elapsedMs / 1000) * speed;
+      const targets = [
+        { x: 460 + Math.sin(t * 1.1) * 280, y: 360 + Math.cos(t * 0.8) * 180, r: 195 },
+        { x: 1120 + Math.cos(t * 0.95) * 270, y: 370 + Math.sin(t * 1.2) * 170, r: 195 },
+        { x: 800 + Math.sin(t * 1.45 + 1.2) * 320, y: 560 + Math.cos(t * 0.9 + 0.6) * 160, r: 185 },
+      ];
+      for (const spot of targets) {
+        punchRadial(spot.x, spot.y, spot.r, 0.72 * partyAlpha);
+      }
+    }
+
+    lctx.restore();
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(lm, 0, 0, this.world.width, this.world.height);
+    ctx.restore();
+  }
+
+  private drawNaturalEmissiveGlows(
+    ctx: CanvasRenderingContext2D,
+    elapsedMs: number,
+    cake: CakeStateSnapshot | null,
+    alpha: number,
+  ): void {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const wallBottom = PLAYABLE_BOUNDS.minY;
+
+    // 1. Crisp silver-blue moonlight beams streaming from every window
+    for (const win of this.world.definition.windows) {
+      const grad = ctx.createLinearGradient(win.x, wallBottom - 6, win.x + 50, wallBottom + 230);
+      grad.addColorStop(0, `rgba(155, 198, 255, ${0.26 * alpha})`);
+      grad.addColorStop(0.5, `rgba(120, 168, 240, ${0.12 * alpha})`);
+      grad.addColorStop(1, 'rgba(95, 140, 225, 0)');
+      ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.moveTo(win.x + 6, wallBottom - 4);
+      ctx.lineTo(win.x + win.width - 6, wallBottom - 4);
+      ctx.lineTo(win.x + win.width + 64, wallBottom + 230);
+      ctx.lineTo(win.x - 16, wallBottom + 230);
+      ctx.closePath();
       ctx.fill();
     }
+
+    // 2. Warm crackling fireplace light & floating embers
+    const flicker = 0.92 + Math.sin(elapsedMs * 0.013) * 0.05 + Math.cos(elapsedMs * 0.021) * 0.03;
+    const fireplace = this.world.definition.furniture.find((item) => item.kind === 'fireplace');
+    if (fireplace) {
+      const fx = fireplace.rect.x + fireplace.rect.width * 0.5;
+      const fy = fireplace.rect.y + 84;
+      const fGrad = ctx.createRadialGradient(fx, fy, 8, fx, fy, 200 * flicker);
+      fGrad.addColorStop(0, `rgba(255, 148, 52, ${0.38 * alpha})`);
+      fGrad.addColorStop(0.45, `rgba(235, 98, 32, ${0.16 * alpha})`);
+      fGrad.addColorStop(1, 'rgba(235, 80, 20, 0)');
+      ctx.fillStyle = fGrad;
+      ctx.beginPath();
+      ctx.arc(fx, fy, 200 * flicker, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tiny rising glowing embers
+      for (let i = 0; i < 6; i++) {
+        const cycle = (elapsedMs * 0.0011 + i * 0.17) % 1;
+        const ex = fx - 22 + ((i * 19) % 44) + Math.sin(elapsedMs * 0.004 + i) * 5;
+        const ey = fy - cycle * 44;
+        ctx.fillStyle = `rgba(255, 200, 95, ${(1 - cycle) * 0.85 * alpha})`;
+        ctx.fillRect(Math.round(ex), Math.round(ey), 2, 2);
+      }
+
+      // Mantle candle warm halos
+      for (const mx of [fireplace.rect.x + 21, fireplace.rect.x + 139]) {
+        const mc = ctx.createRadialGradient(mx, fireplace.rect.y + 20, 2, mx, fireplace.rect.y + 20, 48 * flicker);
+        mc.addColorStop(0, `rgba(255, 206, 98, ${0.42 * alpha})`);
+        mc.addColorStop(1, 'rgba(255, 160, 60, 0)');
+        ctx.fillStyle = mc;
+        ctx.beginPath();
+        ctx.arc(mx, fireplace.rect.y + 20, 48 * flicker, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 3. Banquet table twin brass candlesticks
+    const banquet = this.world.definition.furniture.find((item) => item.kind === 'banquet_table');
+    if (banquet) {
+      const cFlicker = 0.92 + Math.sin(elapsedMs * 0.012 + 0.7) * 0.08;
+      for (const cx of [banquet.rect.x + 113, banquet.rect.x + banquet.rect.width - 111]) {
+        const cy = banquet.rect.y + 18;
+        const cg = ctx.createRadialGradient(cx, cy, 3, cx, cy, 108 * cFlicker);
+        cg.addColorStop(0, `rgba(255, 206, 102, ${0.42 * alpha})`);
+        cg.addColorStop(0.45, `rgba(240, 142, 48, ${0.15 * alpha})`);
+        cg.addColorStop(1, 'rgba(240, 110, 30, 0)');
+        ctx.fillStyle = cg;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 108 * cFlicker, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 4. Birthday cake candles halo
+    if (!cake?.isCut) {
+      const cakeTable = this.world.definition.furniture.find((item) => item.kind === 'cake_table');
+      if (cakeTable) {
+        const kx = cakeTable.rect.x + cakeTable.rect.width * 0.5;
+        const ky = cakeTable.rect.y + 4;
+        const kFlicker = 0.93 + Math.sin(elapsedMs * 0.015) * 0.07;
+        const kg = ctx.createRadialGradient(kx, ky, 4, kx, ky, 108 * kFlicker);
+        kg.addColorStop(0, `rgba(255, 214, 110, ${0.44 * alpha})`);
+        kg.addColorStop(0.5, `rgba(240, 138, 56, ${0.14 * alpha})`);
+        kg.addColorStop(1, 'rgba(240, 110, 30, 0)');
+        ctx.fillStyle = kg;
+        ctx.beginPath();
+        ctx.arc(kx, ky, 108 * kFlicker, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawPartySpotlights(
+    ctx: CanvasRenderingContext2D,
+    elapsedMs: number,
+    dj: DjState | null,
+    partyAlpha: number,
+  ): void {
+    const bpm = DJ_TRACKS[dj?.trackIndex ?? 0]?.bpm ?? 120;
+    const speed = (dj?.isPlaying ? bpm / 60 : 0.7) * 0.9;
+    const t = (elapsedMs / 1000) * speed;
+    const beatPulse = 0.78 + 0.22 * Math.abs(Math.sin(t * Math.PI));
+
+    const beams: Array<{
+      originX: number;
+      originY: number;
+      targetX: number;
+      targetY: number;
+      spread: number;
+      rgb: string;
+    }> = [
+      {
+        originX: 165,
+        originY: 24,
+        targetX: 460 + Math.sin(t * 1.1) * 280,
+        targetY: 360 + Math.cos(t * 0.8) * 180,
+        spread: 115,
+        rgb: '214, 78, 255',
+      },
+      {
+        originX: 280,
+        originY: 24,
+        targetX: 800 + Math.sin(t * 1.45 + 1.2) * 320,
+        targetY: 560 + Math.cos(t * 0.9 + 0.6) * 160,
+        spread: 125,
+        rgb: '64, 232, 218',
+      },
+      {
+        originX: 1320,
+        originY: 24,
+        targetX: 1120 + Math.cos(t * 0.95) * 270,
+        targetY: 370 + Math.sin(t * 1.2) * 170,
+        spread: 120,
+        rgb: '255, 198, 72',
+      },
+      {
+        originX: 800,
+        originY: 16,
+        targetX: 800 + Math.cos(t * 1.3) * 380,
+        targetY: 640 + Math.sin(t * 1.05) * 150,
+        spread: 110,
+        rgb: '255, 92, 168',
+      },
+    ];
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+
+    for (const beam of beams) {
+      const grad = ctx.createLinearGradient(beam.originX, beam.originY, beam.targetX, beam.targetY);
+      grad.addColorStop(0, `rgba(${beam.rgb}, ${0.26 * partyAlpha * beatPulse})`);
+      grad.addColorStop(0.65, `rgba(${beam.rgb}, ${0.1 * partyAlpha * beatPulse})`);
+      grad.addColorStop(1, `rgba(${beam.rgb}, 0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(beam.originX - 8, beam.originY);
+      ctx.lineTo(beam.originX + 8, beam.originY);
+      ctx.lineTo(beam.targetX + beam.spread, beam.targetY + 60);
+      ctx.lineTo(beam.targetX - beam.spread, beam.targetY + 60);
+      ctx.closePath();
+      ctx.fill();
+
+      // Floor spot pool
+      const spot = ctx.createRadialGradient(beam.targetX, beam.targetY, 10, beam.targetX, beam.targetY, beam.spread);
+      spot.addColorStop(0, `rgba(${beam.rgb}, ${0.24 * partyAlpha * beatPulse})`);
+      spot.addColorStop(1, `rgba(${beam.rgb}, 0)`);
+      ctx.fillStyle = spot;
+      ctx.beginPath();
+      ctx.arc(beam.targetX, beam.targetY, beam.spread, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Drifting disco bokeh sparks across the dark party room
+    const bokehColors = ['255, 92, 207', '74, 227, 212', '255, 214, 92', '180, 110, 255'];
+    for (let i = 0; i < 16; i++) {
+      const seed = i * 97 + 13;
+      const bx = 64 + ((seed * 17 + elapsedMs * (0.012 + (i % 3) * 0.004)) % (this.world.width - 128));
+      const by = 112 + ((seed * 23 + Math.sin(elapsedMs * 0.001 + i) * 32) % (this.world.height - 200));
+      const twinkle = 0.25 + 0.75 * Math.abs(Math.sin(elapsedMs * 0.003 + i * 1.4));
+      ctx.fillStyle = `rgba(${bokehColors[i % bokehColors.length]}, ${0.28 * twinkle * partyAlpha})`;
+      ctx.fillRect(Math.round(bx), Math.round(by), 4, 4);
+    }
+
+    ctx.restore();
   }
 
   private drawDjAnimations(
@@ -1054,9 +1590,14 @@ export class Renderer {
     }
   }
 
-  private drawSunbeamDustMotes(ctx: CanvasRenderingContext2D, elapsedMs: number): void {
+  private drawSunbeamDustMotes(
+    ctx: CanvasRenderingContext2D,
+    elapsedMs: number,
+    darknessAlpha: number,
+  ): void {
     const wallBottom = PLAYABLE_BOUNDS.minY;
-    ctx.fillStyle = 'rgba(255, 240, 198, 0.55)';
+    ctx.fillStyle =
+      darknessAlpha > 0.35 ? 'rgba(195, 220, 255, 0.58)' : 'rgba(255, 240, 198, 0.55)';
     for (let w = 0; w < this.world.definition.windows.length; w++) {
       const win = this.world.definition.windows[w];
       for (let i = 0; i < 4; i++) {
@@ -1078,6 +1619,7 @@ export class Renderer {
     bubble: ActiveEmoteBubble | null,
     isThrowing = false,
     isHitFlashing = false,
+    postLightmapOverlays?: Array<(targetCtx: CanvasRenderingContext2D) => void>,
   ): void {
     const stunShakeX = entity.isStunned ? Math.sin(elapsedMs * 0.08) * 3 : 0;
     const throwLungeX = isThrowing
@@ -1187,21 +1729,29 @@ export class Renderer {
 
     ctx.restore();
 
-    this.drawNameTag(ctx, px, drawY - 4, entity, isAway);
+    const drawOverlay = (targetCtx: CanvasRenderingContext2D) => {
+      this.drawNameTag(targetCtx, px, drawY - 4, entity, isAway);
 
-    if (bubble) {
-      const floatY = drawY - 36 + Math.round(Math.sin(elapsedMs * 0.008) * 2);
-      ctx.save();
-      ctx.fillStyle = 'rgba(38, 24, 18, 0.92)';
-      ctx.fillRect(px - 13, floatY - 12, 26, 22);
-      ctx.strokeStyle = 'rgba(242, 193, 78, 0.85)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(px - 12.5, floatY - 11.5, 25, 21);
-      ctx.font = '14px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(EMOTE_META[bubble.emote].symbol, px, floatY - 1);
-      ctx.restore();
+      if (bubble) {
+        const floatY = drawY - 36 + Math.round(Math.sin(elapsedMs * 0.008) * 2);
+        targetCtx.save();
+        targetCtx.fillStyle = 'rgba(38, 24, 18, 0.92)';
+        targetCtx.fillRect(px - 13, floatY - 12, 26, 22);
+        targetCtx.strokeStyle = 'rgba(242, 193, 78, 0.85)';
+        targetCtx.lineWidth = 1;
+        targetCtx.strokeRect(px - 12.5, floatY - 11.5, 25, 21);
+        targetCtx.font = '14px system-ui, sans-serif';
+        targetCtx.textAlign = 'center';
+        targetCtx.textBaseline = 'middle';
+        targetCtx.fillText(EMOTE_META[bubble.emote].symbol, px, floatY - 1);
+        targetCtx.restore();
+      }
+    };
+
+    if (postLightmapOverlays) {
+      postLightmapOverlays.push(drawOverlay);
+    } else {
+      drawOverlay(ctx);
     }
   }
 
@@ -1407,8 +1957,18 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawBuntingAndLights(ctx: CanvasRenderingContext2D, elapsedMs: number): void {
+  private drawBuntingAndLights(
+    ctx: CanvasRenderingContext2D,
+    elapsedMs: number,
+    dj: DjState | null,
+    darknessAlpha: number,
+    partyAlpha: number,
+  ): void {
     const buntings = this.world.definition.buntings;
+    const dayFactor = clamp(1 - darknessAlpha, 0, 1);
+    const partyColors = ['255, 92, 207', '74, 227, 212', '255, 214, 92', '165, 110, 255', '110, 245, 150'];
+    const bpm = DJ_TRACKS[dj?.trackIndex ?? 0]?.bpm ?? 120;
+    const partyPhase = Math.floor((elapsedMs / 1000) * (dj?.isPlaying ? bpm / 60 : 1.5) * 1.4);
 
     for (let b = 0; b < buntings.length; b++) {
       const garland = buntings[b];
@@ -1423,7 +1983,7 @@ export class Renderer {
         cordPoints.push({ x, y: baseY + sag });
       }
 
-      ctx.strokeStyle = '#5a3a26';
+      ctx.strokeStyle = darknessAlpha > 0.35 ? '#261b18' : '#5a3a26';
       ctx.lineWidth = 2;
       ctx.beginPath();
       cordPoints.forEach((pt, idx) => {
@@ -1438,28 +1998,51 @@ export class Renderer {
         const midX = (p0.x + p1.x) * 0.5;
         const midY = (p0.y + p1.y) * 0.5;
         ctx.fillStyle = BUNTING_COLORS[(i + b * 2) % BUNTING_COLORS.length];
+        ctx.save();
+        if (darknessAlpha > 0.05) {
+          ctx.globalAlpha = clamp(1 - darknessAlpha * 0.62, 0.32, 1);
+        }
         ctx.beginPath();
         ctx.moveTo(p0.x + 2, p0.y);
         ctx.lineTo(p1.x - 2, p1.y);
         ctx.lineTo(midX, midY + 18);
         ctx.closePath();
         ctx.fill();
+        ctx.restore();
       }
 
+      // Electric string bulbs: warm in normal, OFF in natural, colorful disco cycling in party mode
       for (let i = 1; i < segments; i += 2) {
         const pt = cordPoints[i];
-        const twinkle = 0.65 + 0.35 * Math.sin(elapsedMs * 0.003 + i * 1.1 + b * 2.3);
-        ctx.fillStyle = `rgba(255, 224, 138, ${twinkle * 0.40})`;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y + 3, 8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = `rgba(255, 245, 200, ${0.75 + twinkle * 0.25})`;
-        ctx.fillRect(Math.round(pt.x) - 2, Math.round(pt.y) + 1, 4, 4);
+        if (partyAlpha > 0.05) {
+          const rgb = partyColors[(i + b + partyPhase) % partyColors.length];
+          const twinkle = 0.6 + 0.4 * Math.sin(elapsedMs * 0.008 + i * 1.3 + b * 1.7);
+          ctx.fillStyle = `rgba(${rgb}, ${twinkle * 0.55 * partyAlpha})`;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y + 3, 12, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = `rgba(${rgb}, ${0.85 * partyAlpha})`;
+          ctx.fillRect(Math.round(pt.x) - 2, Math.round(pt.y) + 1, 5, 5);
+          ctx.fillStyle = `rgba(255, 255, 255, ${0.8 * partyAlpha})`;
+          ctx.fillRect(Math.round(pt.x) - 1, Math.round(pt.y) + 2, 2, 2);
+        } else if (dayFactor > 0.05) {
+          const twinkle = 0.65 + 0.35 * Math.sin(elapsedMs * 0.003 + i * 1.1 + b * 2.3);
+          ctx.fillStyle = `rgba(255, 224, 138, ${twinkle * 0.4 * dayFactor})`;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y + 3, 8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = `rgba(255, 245, 200, ${(0.75 + twinkle * 0.25) * dayFactor})`;
+          ctx.fillRect(Math.round(pt.x) - 2, Math.round(pt.y) + 1, 4, 4);
+        } else {
+          // Unlit bulb housing in pure natural light mode
+          ctx.fillStyle = 'rgba(40, 38, 52, 0.72)';
+          ctx.fillRect(Math.round(pt.x) - 2, Math.round(pt.y) + 1, 4, 4);
+        }
       }
     }
   }
 
-  private drawWarmVignette(ctx: CanvasRenderingContext2D): void {
+  private drawWarmVignette(ctx: CanvasRenderingContext2D, darknessAlpha: number): void {
     const cx = this.world.width * 0.5;
     const cy = this.world.height * 0.5;
     const grad = ctx.createRadialGradient(
@@ -1471,7 +2054,10 @@ export class Renderer {
       this.world.width * 0.65,
     );
     grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    grad.addColorStop(1, 'rgba(20, 10, 6, 0.28)');
+    grad.addColorStop(
+      1,
+      darknessAlpha > 0.3 ? `rgba(6, 6, 18, ${0.28 + darknessAlpha * 0.22})` : 'rgba(20, 10, 6, 0.28)',
+    );
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, this.world.width, this.world.height);
   }

@@ -5,14 +5,16 @@ import {
   Gift,
   Heart,
   KeyRound,
+  Moon,
   Scissors,
   Smile,
   Sparkles,
+  Sun,
   Target,
   Tv,
   Zap,
 } from 'lucide-react';
-import { EMOTE_META, PARTY_EMOTES, type PartyEmote } from '@shared/index.ts';
+import { EMOTE_META, PARTY_EMOTES, type LightingMode, type PartyEmote } from '@shared/index.ts';
 import type { InteractionEligibility } from '../game/interactionHelpers.ts';
 import { VirtualJoystick } from './VirtualJoystick.tsx';
 
@@ -20,11 +22,13 @@ interface MobileControlsProps {
   disabled: boolean;
   eligibility: InteractionEligibility;
   isBirthdayBoy: boolean;
+  lightingMode: LightingMode;
   onJoystickChange: (x: number, y: number) => void;
   onCakeAimChange: (aim: { x: number; y: number } | null) => void;
   onThrowCake: (aimX?: number, aimY?: number) => void;
   onPopBalloon: () => void;
   onOpenDj: () => void;
+  onSetLighting: (mode: LightingMode) => void;
   onOpenTv: () => void;
   onOpenGift: () => void;
   onUnlockCake: () => void;
@@ -39,7 +43,7 @@ interface ActionButtonProps {
   testId: string;
   label: string;
   icon: ReactNode;
-  accent: 'gold' | 'pop' | 'dj' | 'tv' | 'gift' | 'fun' | 'neutral';
+  accent: 'gold' | 'pop' | 'dj' | 'party' | 'moon' | 'tv' | 'gift' | 'fun' | 'neutral';
   badge?: number;
   disabled?: boolean;
   onTrigger: () => void;
@@ -57,6 +61,14 @@ const ACCENT_STYLES: Record<ActionButtonProps['accent'], { idle: string; active:
   dj: {
     idle: 'border-[#7de0cf]/90 bg-[#1f6b64]/90 text-[#e8fffb] shadow-[0_4px_14px_rgba(0,0,0,0.4)]',
     active: 'border-white bg-[#2c948b] scale-95',
+  },
+  party: {
+    idle: 'border-[#f08cff]/90 bg-[#5b2170]/92 text-[#fde8ff] shadow-[0_4px_14px_rgba(180,70,240,0.38)]',
+    active: 'border-white bg-[#82329e] scale-95',
+  },
+  moon: {
+    idle: 'border-[#96c0ff]/90 bg-[#1e3152]/92 text-[#e8f2ff] shadow-[0_4px_14px_rgba(0,0,0,0.4)]',
+    active: 'border-white bg-[#2d4a7a] scale-95',
   },
   tv: {
     idle: 'border-[#91c4ff]/90 bg-[#1f4d78]/90 text-[#ecf6ff] shadow-[0_4px_14px_rgba(0,0,0,0.4)]',
@@ -336,11 +348,13 @@ export function MobileControls({
   disabled,
   eligibility,
   isBirthdayBoy,
+  lightingMode,
   onJoystickChange,
   onCakeAimChange,
   onThrowCake,
   onPopBalloon,
   onOpenDj,
+  onSetLighting,
   onOpenTv,
   onOpenGift,
   onUnlockCake,
@@ -477,14 +491,56 @@ export function MobileControls({
           )}
 
           {eligibility.nearDj && (
-            <PointerActionButton
-              testId="btn-action-dj"
-              label="DJ"
-              accent="dj"
-              disabled={disabled}
-              icon={<Disc3 className="h-4 w-4" aria-hidden="true" />}
-              onTrigger={onOpenDj}
-            />
+            <>
+              {lightingMode !== 'party' ? (
+                <PointerActionButton
+                  testId="btn-action-party-mode"
+                  label="PARTY"
+                  accent="party"
+                  disabled={disabled}
+                  icon={<Sparkles className="h-4 w-4" aria-hidden="true" />}
+                  onTrigger={() => onSetLighting('party')}
+                />
+              ) : (
+                <PointerActionButton
+                  testId="btn-action-party-off"
+                  label="NATURAL"
+                  accent="moon"
+                  disabled={disabled}
+                  icon={<Moon className="h-4 w-4" aria-hidden="true" />}
+                  onTrigger={() => onSetLighting('natural')}
+                />
+              )}
+
+              {lightingMode === 'normal' ? (
+                <PointerActionButton
+                  testId="btn-action-natural-only"
+                  label="MOON"
+                  accent="moon"
+                  disabled={disabled}
+                  icon={<Moon className="h-4 w-4" aria-hidden="true" />}
+                  onTrigger={() => onSetLighting('natural')}
+                />
+              ) : (
+                <PointerActionButton
+                  testId="btn-action-lights-on"
+                  label="LIGHTS"
+                  accent="gold"
+                  disabled={disabled}
+                  icon={<Sun className="h-4 w-4" aria-hidden="true" />}
+                  onTrigger={() => onSetLighting('normal')}
+                />
+              )}
+
+              <PointerActionButton
+                testId="btn-action-dj"
+                label="DJ"
+                accent="dj"
+                disabled={disabled}
+                icon={<Disc3 className="h-4 w-4" aria-hidden="true" />}
+                onTrigger={onOpenDj}
+              />
+            </>
           )}
 
           {eligibility.nearTv && (

@@ -153,9 +153,12 @@ const mediaIdSchema = z
   .max(96)
   .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid media ID.');
 
+export const lightingModeSchema = z.enum(['normal', 'party', 'natural']);
+
 export const djControlPayloadSchema = z.object({
-  action: z.enum(['play', 'pause', 'next', 'prev', 'select']),
+  action: z.enum(['play', 'pause', 'next', 'prev', 'select', 'set_lighting']),
   trackId: mediaIdSchema.optional(),
+  lightingMode: lightingModeSchema.optional(),
   eventId: idempotencyEventIdSchema,
 });
 
@@ -163,6 +166,7 @@ export const djStateSchema = z.object({
   trackIndex: z.number().int().min(0).max(Math.max(0, DJ_TRACKS.length - 1)),
   trackId: z.string().max(96).nullable(),
   isPlaying: z.boolean(),
+  lightingMode: lightingModeSchema.default('normal'),
   startedAtServerTime: z.number().finite().nullable(),
   pausedPositionMs: z.number().finite().min(0),
   revision: z.number().int().min(0),
@@ -359,6 +363,13 @@ export const gameEventSchema = z.discriminatedUnion('type', [
     roomCode: roomCodeSchema,
     trackIndex: z.number().int().min(0).max(Math.max(0, DJ_TRACKS.length - 1)),
     isPlaying: z.boolean(),
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('lighting:updated'),
+    roomCode: roomCodeSchema,
+    lightingMode: lightingModeSchema,
+    playerName: playerNameSchema,
     timestamp: z.number().finite(),
   }),
   z.object({

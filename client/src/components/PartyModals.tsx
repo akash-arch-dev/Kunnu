@@ -5,6 +5,7 @@ import {
   Disc3,
   Gift,
   ImageOff,
+  Moon,
   Music,
   Pause,
   Play,
@@ -13,6 +14,7 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  Sun,
   Tv,
   Volume2,
   VolumeX,
@@ -28,6 +30,7 @@ import {
   type DjState,
   type GiftOpenedEvent,
   type GiftSummary,
+  type LightingMode,
   type TvAction,
   type TvState,
 } from '@shared/index.ts';
@@ -48,7 +51,7 @@ interface DjModalProps {
   autoplayBlocked: boolean;
   audioError?: string | null;
   getPlaybackProgress?: () => { elapsedMs: number; durationMs: number; ratio: number };
-  onControl: (action: DjAction, trackId?: string) => void;
+  onControl: (action: DjAction, trackId?: string, lightingMode?: LightingMode) => void;
   onUpdateAudioSettings: (partial: Partial<AudioSettings>) => void;
   onUnlockAudio: () => void;
   onClose: () => void;
@@ -248,6 +251,71 @@ export function DjModal({
             <span>Next</span>
             <SkipForward className="h-4 w-4" aria-hidden="true" />
           </button>
+        </div>
+
+        {/* Room Lighting Switch: Normal / Party Mode / Natural Only */}
+        <div className="mb-3 rounded-lg border border-[#4a3225] bg-[#1a110d] p-2.5">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#f1dcc3]">Room Lighting</span>
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[#bfa692]">
+              {djState.lightingMode === 'party'
+                ? 'Party Mode'
+                : djState.lightingMode === 'natural'
+                  ? 'Natural Only'
+                  : 'Room On'}
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              disabled={!nearDj}
+              data-testid="btn-lighting-normal"
+              onClick={() => onControl('set_lighting', undefined, 'normal')}
+              className={`flex h-10 items-center justify-center gap-1 rounded-md border text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                djState.lightingMode === 'normal'
+                  ? 'border-[#ffe082] bg-[#5e411a] text-[#fff4cc]'
+                  : 'border-[#40291d] bg-[#241610] text-[#cbb5a2] hover:border-[#8f6142]'
+              }`}
+            >
+              <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Room</span>
+            </button>
+            <button
+              type="button"
+              disabled={!nearDj}
+              data-testid="btn-lighting-party"
+              onClick={() => onControl('set_lighting', undefined, 'party')}
+              className={`flex h-10 items-center justify-center gap-1 rounded-md border text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                djState.lightingMode === 'party'
+                  ? 'border-[#f08cff] bg-[#4c205e] text-[#fde8ff] shadow-[0_0_12px_rgba(214,78,255,0.4)]'
+                  : 'border-[#40291d] bg-[#241610] text-[#cbb5a2] hover:border-[#a05cb8]'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Party</span>
+            </button>
+            <button
+              type="button"
+              disabled={!nearDj}
+              data-testid="btn-lighting-natural"
+              onClick={() => onControl('set_lighting', undefined, 'natural')}
+              className={`flex h-10 items-center justify-center gap-1 rounded-md border text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                djState.lightingMode === 'natural'
+                  ? 'border-[#8fbaff] bg-[#1e3152] text-[#e8f1ff] shadow-[0_0_12px_rgba(110,165,255,0.35)]'
+                  : 'border-[#40291d] bg-[#241610] text-[#cbb5a2] hover:border-[#5b82ba]'
+              }`}
+            >
+              <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Natural</span>
+            </button>
+          </div>
+          <p className="mt-1.5 text-[10px] leading-snug text-[#a99280]">
+            {djState.lightingMode === 'party'
+              ? 'Indoor lights off — disco spotlights, fire, candles & moonlight.'
+              : djState.lightingMode === 'natural'
+                ? 'Party lights off — only fireplace, candlelight & moonlight from windows.'
+                : 'Warm indoor lamps and fairy lights on.'}
+          </p>
         </div>
 
         {/* Scrollable track list with direct track selection */}

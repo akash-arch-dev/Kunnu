@@ -101,6 +101,46 @@ describe('Birthday Party Room v0.2/v0.3/v1.0 gameplay systems', () => {
     expect(manager.controlDj('s-bb', 'select', undefined, 'does_not_exist').ok).toBe(false);
   });
 
+  it('switches room lighting between normal, party, and natural modes near DJ', () => {
+    let clock = 2_000_000;
+    const events: string[] = [];
+    const manager = createManager({
+      now: () => clock,
+      onEvent: (_code, event) => {
+        if (event.type === 'lighting:updated') {
+          events.push(event.lightingMode);
+        }
+      },
+    });
+    const host = manager.createRoom('s-host', 'Kunnu', 'birthday_boy');
+    if (!host.ok) throw new Error('create failed');
+    const code = host.data.roomCode;
+    expect(host.data.snapshot.dj.lightingMode).toBe('normal');
+
+    // Out of range rejected
+    placePlayer(manager, code, host.data.playerId, 1400, 800);
+    expect(manager.controlDj('s-host', 'set_lighting', undefined, undefined, 'party').ok).toBe(false);
+
+    // Move to DJ corner
+    placePlayer(manager, code, host.data.playerId, PARTY_ZONES.dj_corner.center.x, PARTY_ZONES.dj_corner.center.y);
+
+    const party = manager.controlDj('s-host', 'set_lighting', undefined, undefined, 'party');
+    expect(party.ok).toBe(true);
+    if (party.ok) expect(party.data.lightingMode).toBe('party');
+
+    clock += 300;
+    const natural = manager.controlDj('s-host', 'set_lighting', undefined, undefined, 'natural');
+    expect(natural.ok).toBe(true);
+    if (natural.ok) expect(natural.data.lightingMode).toBe('natural');
+
+    clock += 300;
+    const normal = manager.controlDj('s-host', 'set_lighting', undefined, undefined, 'normal');
+    expect(normal.ok).toBe(true);
+    if (normal.ok) expect(normal.data.lightingMode).toBe('normal');
+
+    expect(events).toEqual(['party', 'natural', 'normal']);
+  });
+
   it('spawns 12 unique balloons, keeps keyBalloonId private, and delivers key even if BB joins later', () => {
     let clock = 500_000;
     const manager = createManager({ now: () => clock, forcedKeyBalloonIndex: 3 });

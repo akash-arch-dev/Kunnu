@@ -311,7 +311,13 @@ export function attachGameSocketServer(
       }
       safeAck(
         callback,
-        roomManager.controlDj(socket.id, parsed.data.action, parsed.data.eventId, parsed.data.trackId),
+        roomManager.controlDj(
+          socket.id,
+          parsed.data.action,
+          parsed.data.eventId,
+          parsed.data.trackId,
+          parsed.data.lightingMode,
+        ),
       );
     });
 

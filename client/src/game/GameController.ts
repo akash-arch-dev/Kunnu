@@ -5,6 +5,7 @@ import {
   type DjAction,
   type GameEvent,
   type GiftOpenedEvent,
+  type LightingMode,
   type LobbyStatus,
   type PartyEmote,
   type PlayerRole,
@@ -109,6 +110,7 @@ export class GameController {
     this.inputManager.setActionCallbacks({
       onFirstGesture: () => this.audio.unlock(),
       onInteract: () => void this.triggerContextInteract(),
+      onToggleLights: () => void this.cycleLightingNearDj(),
       onThrowCake: () => void this.throwCakeBall(),
       onEmote: (emote) => void this.sendEmote(emote),
     });
@@ -127,6 +129,10 @@ export class GameController {
       onGameEvent: (event) => this.handleGameEvent(event),
       onDjState: (state) => {
         this.audio.syncDjState(state);
+        if (this.latestSnapshot) {
+          this.latestSnapshot = { ...this.latestSnapshot, dj: state };
+          this.callbacks.onSnapshot(this.latestSnapshot);
+        }
       },
       onTvState: (state) => {
         if (this.latestSnapshot) {
@@ -492,10 +498,24 @@ export class GameController {
 
   // === DEDICATED GAMEPLAY ACTIONS ===
 
-  async controlDj(action: DjAction, trackId?: string): Promise<void> {
+  async controlDj(action: DjAction, trackId?: string, lightingMode?: LightingMode): Promise<void> {
     this.audio.unlock();
-    const res = await this.network.controlDj(action, trackId);
+    const res = await this.network.controlDj(action, trackId, lightingMode);
     if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async setLightingMode(mode: LightingMode): Promise<void> {
+    await this.controlDj('set_lighting', undefined, mode);
+  }
+
+  async cycleLightingNearDj(): Promise<void> {
+    if (!this.inRoom || this.roomPaused) return;
+    const elig = computeInteractionEligibility(this.latestSnapshot, this.localPlayerId);
+    if (!elig.nearDj) return;
+    const current = this.latestSnapshot?.dj.lightingMode ?? 'normal';
+    const next: LightingMode =
+      current === 'normal' ? 'party' : current === 'party' ? 'natural' : 'normal';
+    await this.setLightingMode(next);
   }
 
   async controlTv(action: TvAction, imageId?: string): Promise<void> {
@@ -694,6 +714,25 @@ export class GameController {
         break;
       case 'dj:updated':
         this.callbacks.onEventNotice(event.isPlaying ? 'DJ started the music!' : 'DJ paused the music.');
+        break;
+      case 'lighting:updated':
+        if (event.lightingMode === 'party') {
+          this.callbacks.onEventNotice(`${event.playerName} turned on Party Mode!`);
+          this.callbacks.onBannerToast({
+            title: 'Party Mode ON!',
+            subtitle: 'Lights down — disco, fire & moonlight on',
+            tone: 'gift',
+          });
+        } else if (event.lightingMode === 'natural') {
+          this.callbacks.onEventNotice(`${event.playerName} turned off party lights (natural light only).`);
+          this.callbacks.onBannerToast({
+            title: 'Candlelight & Moon',
+            subtitle: 'Only natural fire & moonlight remain',
+            tone: 'gold',
+          });
+        } else {
+          this.callbacks.onEventNotice(`${event.playerName} turned the room lights back on.`);
+        }
         break;
       case 'tv:updated':
         this.callbacks.onEventNotice(event.isOn ? 'TV updated!' : 'TV turned off.');

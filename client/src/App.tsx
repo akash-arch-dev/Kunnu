@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Crown, Minimize2, Music, RotateCw, Sparkles, X } from 'lucide-react';
+import { Crown, Minimize2, Moon, Music, RotateCw, Sparkles, Sun, X } from 'lucide-react';
 import {
   APP_CONFIG,
   MAIN_ROOM_CODE,
@@ -7,6 +7,7 @@ import {
   MAX_PLAYERS_PER_ROOM,
   type DjAction,
   type GiftOpenedEvent,
+  type LightingMode,
   type LobbyStatus,
   type PartyEmote,
   type PlayerRole,
@@ -270,8 +271,12 @@ export function App() {
     void controllerRef.current?.throwCakeBall(aimX, aimY);
   }, []);
 
-  const handleDjControl = useCallback((action: DjAction, trackId?: string) => {
-    void controllerRef.current?.controlDj(action, trackId);
+  const handleDjControl = useCallback((action: DjAction, trackId?: string, lightingMode?: LightingMode) => {
+    void controllerRef.current?.controlDj(action, trackId, lightingMode);
+  }, []);
+
+  const handleSetLighting = useCallback((mode: LightingMode) => {
+    void controllerRef.current?.setLightingMode(mode);
   }, []);
 
   const handleTvControl = useCallback((action: TvAction, imageId?: string) => {
@@ -428,16 +433,71 @@ export function App() {
             </div>
           )}
 
+          {isInGame && !showTouchControls && eligibility.nearDj && activeModal === 'none' && (
+            <div
+              data-testid="desktop-dj-lights-bar"
+              className="rpg-panel absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-xl border border-[#8f6142]/90 bg-[#21140f]/92 px-2.5 py-2 backdrop-blur-sm"
+            >
+              <span className="mr-1 font-display text-[10px] font-bold tracking-wide text-[#f1dcc3]">
+                LIGHTS
+              </span>
+              <button
+                type="button"
+                data-testid="desktop-btn-lights-party"
+                onClick={() => handleSetLighting('party')}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                  snapshot.dj.lightingMode === 'party'
+                    ? 'border-[#f08cff] bg-[#522066] text-[#fde8ff] shadow-[0_0_12px_rgba(214,78,255,0.45)]'
+                    : 'border-[#4a3225] bg-[#2e1c14] text-[#e0cbb5] hover:border-[#b86bd1]'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Party Mode</span>
+              </button>
+              <button
+                type="button"
+                data-testid="desktop-btn-lights-natural"
+                onClick={() => handleSetLighting('natural')}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                  snapshot.dj.lightingMode === 'natural'
+                    ? 'border-[#96c0ff] bg-[#1e3152] text-[#e8f2ff] shadow-[0_0_12px_rgba(120,175,255,0.35)]'
+                    : 'border-[#4a3225] bg-[#2e1c14] text-[#e0cbb5] hover:border-[#6895d1]'
+                }`}
+              >
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Party Lights Off</span>
+              </button>
+              <button
+                type="button"
+                data-testid="desktop-btn-lights-normal"
+                onClick={() => handleSetLighting('normal')}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                  snapshot.dj.lightingMode === 'normal'
+                    ? 'border-[#ffe082] bg-[#5e411a] text-[#fff4cc]'
+                    : 'border-[#4a3225] bg-[#2e1c14] text-[#e0cbb5] hover:border-[#c89854]'
+                }`}
+              >
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Room On</span>
+              </button>
+              <span className="ml-1 rounded bg-[#362218] px-1.5 py-0.5 font-mono text-[10px] text-[#bfa692]">
+                L
+              </span>
+            </div>
+          )}
+
           {isInGame && showTouchControls && (
             <MobileControls
               disabled={snapshot.phase !== 'active'}
               eligibility={eligibility}
               isBirthdayBoy={isBirthdayBoy}
+              lightingMode={snapshot.dj.lightingMode}
               onJoystickChange={handleJoystickChange}
               onCakeAimChange={handleCakeAimChange}
               onThrowCake={handleThrowCake}
               onPopBalloon={() => void controllerRef.current?.popNearestBalloon()}
               onOpenDj={() => setActiveModal('dj')}
+              onSetLighting={handleSetLighting}
               onOpenTv={() => setActiveModal('tv')}
               onOpenGift={() => setActiveModal(isBirthdayBoy ? 'gift_inbox' : 'gift_compose')}
               onUnlockCake={() => void controllerRef.current?.unlockCake()}
