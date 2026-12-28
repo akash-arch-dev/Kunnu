@@ -633,7 +633,7 @@ export class GameController {
       case 'player:disconnected':
         this.callbacks.onEventNotice(
           event.role === 'birthday_boy'
-            ? `${event.playerName} disconnected. Room paused for 30s.`
+            ? `${event.playerName} disconnected. Slot held for 30s — party keeps going!`
             : `${event.playerName} disconnected. Slot held for 30s.`,
         );
         break;
@@ -712,8 +712,19 @@ export class GameController {
       if (localPos) {
         this.camera.follow(localPos, dtMs, this.shouldSnapCamera);
         this.shouldSnapCamera = false;
+
+        // Attenuate DJ music volume smoothly based on distance from the DJ Corner
+        const djPos = PARTY_ZONES.dj_corner.center;
+        const distToDj = Math.hypot(localPos.x - djPos.x, localPos.y - djPos.y);
+        const minFullDist = 190;
+        const maxFadeDist = 1150;
+        const minAmbientFloor = 0.12;
+        const t = Math.max(0, Math.min(1, (distToDj - minFullDist) / (maxFadeDist - minFullDist)));
+        const factor = 1 - t * (1 - minAmbientFloor);
+        this.audio.setSpatialDistanceGain(factor);
       }
     } else {
+      this.audio.setSpatialDistanceGain(1);
       const panX = this.world.width * 0.5 + Math.sin(elapsedMs * 0.00024) * 260;
       const panY = 390 + Math.sin(elapsedMs * 0.00018) * 120;
       this.camera.follow({ x: panX, y: panY }, dtMs, false);
@@ -764,6 +775,10 @@ export class GameController {
         },
       },
     );
+  }
+
+  getDjProximityPercent(): number {
+    return Math.round(this.audio.getSpatialGain() * 100);
   }
 
   dispose(): void {

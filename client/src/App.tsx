@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Crown, Minimize2, Music, Sparkles } from 'lucide-react';
+import { Crown, Minimize2, Music, RotateCw, Sparkles, X } from 'lucide-react';
 import {
   APP_CONFIG,
   MAIN_ROOM_CODE,
@@ -84,7 +84,8 @@ export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const controllerRef = useRef<GameController | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { isFullscreen, toggleFullscreen } = useFullscreen();
+  const { isFullscreen, isPortrait, toggleFullscreen, enterLandscapeFullscreen } = useFullscreen();
+  const [landscapePromptDismissed, setLandscapePromptDismissed] = useState(false);
 
   const [connectionState, setConnectionState] = useState<NetworkConnectionState>('connecting');
   const [lobbyStatus, setLobbyStatus] = useState<LobbyStatus>(DEFAULT_LOBBY_STATUS);
@@ -377,6 +378,32 @@ export function App() {
             </button>
           )}
 
+          {/* Non-blocking portrait landscape request prompt */}
+          {isInGame && isPortrait && !landscapePromptDismissed && !showBirthdayWelcome && (
+            <div
+              data-testid="landscape-prompt"
+              className="rpg-panel absolute top-14 left-1/2 z-30 flex w-[min(92vw,340px)] -translate-x-1/2 items-center justify-between gap-2 rounded-lg border border-[#e6b355]/85 bg-[#2a1b12]/94 px-3 py-2 text-xs text-[#ffeec9] backdrop-blur-sm"
+            >
+              <button
+                type="button"
+                onClick={() => void enterLandscapeFullscreen()}
+                data-testid="btn-request-landscape"
+                className="flex min-w-0 flex-1 items-center gap-2 text-left font-medium"
+              >
+                <RotateCw className="h-4 w-4 shrink-0 text-[#f2c14e]" aria-hidden="true" />
+                <span className="truncate">Tap for Landscape Fullscreen</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLandscapePromptDismissed(true)}
+                aria-label="Dismiss rotate prompt"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-[#cbb5a2] hover:bg-[#3f281b] hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
           {/* Brief celebration / action toast */}
           {isInGame && bannerToast && (
             <div
@@ -483,6 +510,7 @@ export function App() {
           djState={snapshot.dj}
           nearDj={eligibility.nearDj}
           audioSettings={audioSettings}
+          djProximityPercent={controllerRef.current?.getDjProximityPercent() ?? 100}
           autoplayBlocked={autoplayBlocked}
           onControl={handleDjControl}
           onUpdateAudioSettings={handleUpdateAudioSettings}

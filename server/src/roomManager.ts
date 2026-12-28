@@ -700,19 +700,8 @@ export class RoomManager {
       timestamp: now,
     });
 
-    if (player.role === 'birthday_boy' && room.phase !== 'paused_birthday_boy_away') {
-      room.phase = 'paused_birthday_boy_away';
-      room.pausedReason = `Paused while ${player.name} (Birthday Boy) reconnects.`;
-      for (const state of room.inputQueues.values()) {
-        state.queue.length = 0;
-      }
-      this.options.onEvent?.(room.code, {
-        type: 'room:paused',
-        roomCode: room.code,
-        reason: room.pausedReason,
-        timestamp: now,
-      });
-    }
+    // Keep the room active so Friends can continue playing even when the
+    // Birthday Boy disconnects; their role slot remains reserved during the grace window.
 
     const existingTimer = room.disconnectTimers.get(player.id);
     if (existingTimer) {

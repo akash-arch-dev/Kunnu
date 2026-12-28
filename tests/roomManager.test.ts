@@ -81,7 +81,7 @@ describe('RoomManager authoritative rules', () => {
     expect(fourthBirthdayBoy.ok).toBe(true);
   });
 
-  it('pauses room and reserves Birthday Boy role on disconnect, resuming on reconnect', () => {
+  it('keeps room active and reserves Birthday Boy role on disconnect, restoring slot on reconnect', () => {
     const events: GameEvent[] = [];
     const manager = createManager({
       reconnectGraceMs: 30_000,
@@ -108,14 +108,14 @@ describe('RoomManager authoritative rules', () => {
     manager.tick(1 / 30);
     const beforeDrop = manager.getRoomSnapshot(code)!.players.find((p) => p.id === bb.data.playerId)!;
 
-    // Disconnect Birthday Boy
+    // Disconnect Birthday Boy -> room stays active so Friends keep playing
     manager.handleDisconnect('sock-bb');
-    const pausedSnap = manager.getRoomSnapshot(code)!;
-    expect(pausedSnap.phase).toBe('paused_birthday_boy_away');
-    expect(pausedSnap.players.find((p) => p.id === bb.data.playerId)?.connectionStatus).toBe(
+    const afterDropSnap = manager.getRoomSnapshot(code)!;
+    expect(afterDropSnap.phase).toBe('active');
+    expect(afterDropSnap.players.find((p) => p.id === bb.data.playerId)?.connectionStatus).toBe(
       'disconnected',
     );
-    expect(events.some((e) => e.type === 'room:paused')).toBe(true);
+    expect(events.some((e) => e.type === 'player:disconnected')).toBe(true);
 
     // Role remains reserved — another player cannot steal Birthday Boy while away.
     const stealAttempt = manager.joinRoom('sock-steal', code, 'Intruder', 'birthday_boy');
@@ -124,7 +124,7 @@ describe('RoomManager authoritative rules', () => {
       expect(stealAttempt.error.code).toBe('ROLE_TAKEN');
     }
 
-    // Friend inputs are rejected while paused.
+    // Friend inputs continue to work while Birthday Boy is away.
     expect(
       manager.enqueueInput('sock-fr', {
         seq: 1,
@@ -133,13 +133,13 @@ describe('RoomManager authoritative rules', () => {
         dt: 1 / 30,
         timestamp: Date.now(),
       }),
-    ).toBe(false);
+    ).toBe(true);
 
     // Reconnect with wrong token fails.
     const badReconnect = manager.reconnectPlayer('sock-bb-2', code, 'x'.repeat(32));
     expect(badReconnect.ok).toBe(false);
 
-    // Reconnect with valid session token restores exact slot, role, and position and resumes room.
+    // Reconnect with valid session token restores exact slot, role, and position.
     const restored = manager.reconnectPlayer('sock-bb-2', code, bb.data.sessionToken);
     expect(restored.ok).toBe(true);
     if (!restored.ok) return;
@@ -150,7 +150,7 @@ describe('RoomManager authoritative rules', () => {
     const restoredPlayer = restored.data.snapshot.players.find((p) => p.id === bb.data.playerId)!;
     expect(restoredPlayer.position.x).toBeCloseTo(beforeDrop.position.x, 2);
     expect(restoredPlayer.connectionStatus).toBe('connected');
-    expect(events.some((e) => e.type === 'room:resumed')).toBe(true);
+    expect(events.some((e) => e.type === 'player:reconnected')).toBe(true);
   });
 
   it('expires disconnected player after grace window and cleans up empty rooms', () => {

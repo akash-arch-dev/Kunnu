@@ -9,33 +9,100 @@ interface FullscreenDocument extends Document {
   webkitExitFullscreen?: () => Promise<void> | void;
 }
 
+interface OrientationWithLock {
+  lock?: (orientation: 'landscape' | 'portrait' | 'any') => Promise<void>;
+  unlock?: () => void;
+}
+
+function tryLockLandscape(): void {
+  const orientation = (typeof screen !== 'undefined' ? screen.orientation : undefined) as
+    | OrientationWithLock
+    | undefined;
+  if (orientation?.lock) {
+    void orientation.lock('landscape').catch(() => {
+      // Orientation lock is only supported in some browsers (e.g. Chrome Android fullscreen).
+    });
+  }
+}
+
+function tryUnlockOrientation(): void {
+  const orientation = (typeof screen !== 'undefined' ? screen.orientation : undefined) as
+    | OrientationWithLock
+    | undefined;
+  try {
+    orientation?.unlock?.();
+  } catch {
+    // Ignore unsupported unlock calls.
+  }
+}
+
+function detectPortrait(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  return window.innerHeight > window.innerWidth && window.innerWidth < 900;
+}
+
 /**
- * Manages native Fullscreen API with a safe CSS expanded fallback when
- * running inside restricted iframes or browsers without native support.
+ * Manages native Fullscreen API with landscape orientation lock request
+ * (when supported by the browser) and a safe CSS fallback for restricted iframes.
  */
 export function useFullscreen() {
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPortrait, setIsPortrait] = useState<boolean>(() => detectPortrait());
 
   useEffect(() => {
     const doc = document as FullscreenDocument;
-    const sync = () => {
+    const syncFullscreen = () => {
       const nativeActive = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
       setIsFullscreen(nativeActive);
+      if (nativeActive) {
+        tryLockLandscape();
+      } else {
+        tryUnlockOrientation();
+      }
     };
-    document.addEventListener('fullscreenchange', sync);
-    document.addEventListener('webkitfullscreenchange', sync);
+    const syncOrientation = () => setIsPortrait(detectPortrait());
+
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    window.addEventListener('resize', syncOrientation);
+    window.addEventListener('orientationchange', syncOrientation);
     return () => {
-      document.removeEventListener('fullscreenchange', sync);
-      document.removeEventListener('webkitfullscreenchange', sync);
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+      window.removeEventListener('resize', syncOrientation);
+      window.removeEventListener('orientationchange', syncOrientation);
     };
+  }, []);
+
+  const enterLandscapeFullscreen = useCallback(async () => {
+    const root = document.documentElement as FullscreenElement;
+    try {
+      if (root.requestFullscreen) {
+        await root.requestFullscreen();
+        setIsFullscreen(true);
+        tryLockLandscape();
+        return;
+      }
+      if (root.webkitRequestFullscreen) {
+        await root.webkitRequestFullscreen();
+        setIsFullscreen(true);
+        tryLockLandscape();
+        return;
+      }
+    } catch {
+      // Gracefully fall through to expanded mode and best-effort orientation request.
+    }
+    setIsFullscreen(true);
+    tryLockLandscape();
   }, []);
 
   const toggleFullscreen = useCallback(async () => {
     const doc = document as FullscreenDocument;
-    const root = document.documentElement as FullscreenElement;
-
     const nativeActive = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
     if (nativeActive) {
+      tryUnlockOrientation();
       try {
         if (doc.exitFullscreen) {
           await doc.exitFullscreen();
@@ -43,29 +110,19 @@ export function useFullscreen() {
           await doc.webkitExitFullscreen();
         }
       } catch {
-        // Fallback state toggle if browser blocks exit call
         setIsFullscreen(false);
       }
       return;
     }
 
-    try {
-      if (root.requestFullscreen) {
-        await root.requestFullscreen();
-        setIsFullscreen(true);
-        return;
-      }
-      if (root.webkitRequestFullscreen) {
-        await root.webkitRequestFullscreen();
-        setIsFullscreen(true);
-        return;
-      }
-    } catch {
-      // Gracefully fall through to expanded mode when iframe disallows native fullscreen.
+    if (isFullscreen) {
+      tryUnlockOrientation();
+      setIsFullscreen(false);
+      return;
     }
 
-    setIsFullscreen((prev) => !prev);
-  }, []);
+    await enterLandscapeFullscreen();
+  }, [enterLandscapeFullscreen, isFullscreen]);
 
-  return { isFullscreen, toggleFullscreen };
+  return { isFullscreen, isPortrait, toggleFullscreen, enterLandscapeFullscreen };
 }

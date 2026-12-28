@@ -33,6 +33,7 @@ interface DjModalProps {
   djState: DjState;
   nearDj: boolean;
   audioSettings: AudioSettings;
+  djProximityPercent?: number;
   autoplayBlocked: boolean;
   onControl: (action: DjAction) => void;
   onUpdateAudioSettings: (partial: Partial<AudioSettings>) => void;
@@ -44,6 +45,7 @@ export function DjModal({
   djState,
   nearDj,
   audioSettings,
+  djProximityPercent = 100,
   autoplayBlocked,
   onControl,
   onUpdateAudioSettings,
@@ -214,7 +216,12 @@ export function DjModal({
           <label className="block text-xs text-[#cbb5a2]">
             <div className="mb-1 flex justify-between">
               <span>Music Volume</span>
-              <span className="font-mono tabular-nums">{Math.round(audioSettings.musicVolume * 100)}%</span>
+              <span className="font-mono tabular-nums">
+                {Math.round(audioSettings.musicVolume * 100)}%
+                <span className="ml-1.5 text-[11px] text-[#9e8776]">
+                  · DJ distance {djProximityPercent}%
+                </span>
+              </span>
             </div>
             <input
               type="range"

@@ -155,25 +155,30 @@ describe('Socket.IO multiplayer integration', () => {
     const syncedHost = syncedSnap.players.find((p) => p.id === created.data.playerId)!;
     expect(syncedHost.position.x).toBeGreaterThan(startX + 10);
 
-    // Birthday Boy disconnects -> room pauses for remaining friends
-    const pausedPromise = waitForSnapshot(
+    // Birthday Boy disconnects -> room stays active while slot is held for reconnect
+    const disconnectedPromise = waitForSnapshot(
       c2,
-      (snap) => snap.phase === 'paused_birthday_boy_away',
+      (snap) =>
+        snap.players.find((p) => p.id === created.data.playerId)?.connectionStatus === 'disconnected',
     );
     c1.disconnect();
-    const pausedSnap = await pausedPromise;
-    expect(pausedSnap.phase).toBe('paused_birthday_boy_away');
+    const afterDropSnap = await disconnectedPromise;
+    expect(afterDropSnap.phase).toBe('active');
 
-    // Reconnect Birthday Boy using session token -> room resumes & keeps exact slot
+    // Reconnect Birthday Boy using session token -> keeps exact slot
     const c1Rejoined = await connectSocket(url);
     clients.push(c1Rejoined);
-    const resumedPromise = waitForSnapshot(c2, (snap) => snap.phase === 'active');
+    const rejoinedPromise = waitForSnapshot(
+      c2,
+      (snap) =>
+        snap.players.find((p) => p.id === created.data.playerId)?.connectionStatus === 'connected',
+    );
     const restored = await emitReconnect(c1Rejoined, roomCode, created.data.sessionToken);
     expect(restored.ok).toBe(true);
     if (!restored.ok) return;
     expect(restored.data.playerId).toBe(created.data.playerId);
     expect(restored.data.role).toBe('birthday_boy');
-    await resumedPromise;
+    await rejoinedPromise;
 
     // Leave all clients -> room automatically cleaned up
     await new Promise<void>((resolve) => c1Rejoined.emit('room:leave', () => resolve()));
@@ -381,9 +386,12 @@ describe('Socket.IO multiplayer integration', () => {
     );
     expect(badOpen.ok).toBe(false);
 
-    // BB disconnects and reconnects -> gift remains safely preserved
+    // BB disconnects and reconnects -> room stays active and gift remains safely preserved
     cBb.disconnect();
-    await waitForSnapshot(cFr, (s) => s.phase === 'paused_birthday_boy_away');
+    await waitForSnapshot(
+      cFr,
+      (s) => s.players.find((p) => p.id === bb.data.playerId)?.connectionStatus === 'disconnected',
+    );
     const cBb2 = await connectSocket(url);
     clients.push(cBb2);
     const restored = await emitReconnect(cBb2, code, bb.data.sessionToken);

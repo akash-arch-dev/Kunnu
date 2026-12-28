@@ -42,6 +42,7 @@ export class AudioEngine {
     sfxVolume: 0.75,
     muted: false,
   };
+  private spatialGain = 1;
   private onAutoplayBlockedChange?: (blocked: boolean) => void;
 
   setAutoplayListener(listener: (blocked: boolean) => void): void {
@@ -78,18 +79,31 @@ export class AudioEngine {
     this.applyVolumeGains();
   }
 
+  setSpatialDistanceGain(factor: number): void {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(factor) ? factor : 1));
+    if (Math.abs(clamped - this.spatialGain) < 0.01) {
+      return;
+    }
+    this.spatialGain = clamped;
+    this.applyVolumeGains();
+  }
+
+  getSpatialGain(): number {
+    return this.spatialGain;
+  }
+
   private applyVolumeGains(): void {
-    const effectiveMusic = this.settings.muted ? 0 : this.settings.musicVolume;
+    const effectiveMusic = this.settings.muted ? 0 : this.settings.musicVolume * this.spatialGain;
     const effectiveSfx = this.settings.muted ? 0 : this.settings.sfxVolume;
 
     if (this.musicGain && this.ctx) {
-      this.musicGain.gain.setTargetAtTime(effectiveMusic * 0.42, this.ctx.currentTime, 0.04);
+      this.musicGain.gain.setTargetAtTime(effectiveMusic * 0.42, this.ctx.currentTime, 0.08);
     }
     if (this.sfxGain && this.ctx) {
       this.sfxGain.gain.setTargetAtTime(effectiveSfx * 0.55, this.ctx.currentTime, 0.02);
     }
     if (this.audioEl) {
-      this.audioEl.volume = effectiveMusic * 0.85;
+      this.audioEl.volume = Math.max(0, Math.min(1, effectiveMusic * 0.85));
       this.audioEl.muted = this.settings.muted;
     }
   }
