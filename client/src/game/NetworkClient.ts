@@ -25,6 +25,8 @@ import {
   type RoomSnapshot,
   type ServerToClientEvents,
   type SessionJoinedData,
+  type TvAction,
+  type TvState,
 } from '@shared/index.ts';
 import { io, type Socket } from 'socket.io-client';
 
@@ -51,6 +53,7 @@ export interface NetworkClientListeners {
   onSessionExpired?: (error: RoomErrorData) => void;
   onRttUpdate?: (rttMs: number, serverOffsetMs: number) => void;
   onDjState?: (state: DjState) => void;
+  onTvState?: (state: TvState) => void;
   onBalloonPopped?: (event: BalloonPoppedEvent) => void;
   onCakeState?: (state: CakeStateSnapshot) => void;
   onCakeUnlocked?: (event: CakeUnlockedEvent) => void;
@@ -165,6 +168,7 @@ export class NetworkClient {
     this.socket.on('game:event', (event) => this.listeners.onGameEvent?.(event));
     this.socket.on('room:error', (error) => this.listeners.onRoomError?.(error));
     this.socket.on('dj:state', (state) => this.listeners.onDjState?.(state));
+    this.socket.on('tv:state', (state) => this.listeners.onTvState?.(state));
     this.socket.on('balloon:popped', (event) => this.listeners.onBalloonPopped?.(event));
     this.socket.on('cake:state', (state) => this.listeners.onCakeState?.(state));
     this.socket.on('cake:unlocked', (event) => this.listeners.onCakeUnlocked?.(event));
@@ -289,9 +293,15 @@ export class NetworkClient {
     this.socket.emit('player:input', input);
   }
 
-  controlDj(action: DjAction): Promise<RoomActionResult<DjState>> {
+  controlDj(action: DjAction, trackId?: string): Promise<RoomActionResult<DjState>> {
     return this.emitAction((socket, cb) =>
-      socket.emit('dj:control', { action, eventId: makeEventId('dj') }, cb),
+      socket.emit('dj:control', { action, trackId, eventId: makeEventId('dj') }, cb),
+    );
+  }
+
+  controlTv(action: TvAction, imageId?: string): Promise<RoomActionResult<TvState>> {
+    return this.emitAction((socket, cb) =>
+      socket.emit('tv:control', { action, imageId, eventId: makeEventId('tv') }, cb),
     );
   }
 

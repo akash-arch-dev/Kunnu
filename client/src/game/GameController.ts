@@ -12,6 +12,7 @@ import {
   type RoomErrorData,
   type RoomSnapshot,
   type SessionJoinedData,
+  type TvAction,
 } from '@shared/index.ts';
 import {
   AudioEngine,
@@ -39,11 +40,13 @@ export interface GameControllerCallbacks {
   onSessionExpired: (error: RoomErrorData) => void;
   onRttUpdate: (rttMs: number) => void;
   onOpenDjModal: () => void;
+  onOpenTvModal: () => void;
   onOpenGiftComposeModal: () => void;
   onOpenGiftInboxModal: () => void;
   onGiftRevealed: (event: GiftOpenedEvent) => void;
   onBannerToast: (toast: { title: string; subtitle?: string; tone: 'gold' | 'cake' | 'gift' | 'fun' }) => void;
   onAutoplayBlockedChange: (blocked: boolean) => void;
+  onAudioErrorChange: (error: string | null) => void;
   onAudioSettingsChange: (settings: AudioSettings) => void;
 }
 
@@ -82,6 +85,8 @@ export class GameController {
   private cakeAim: { dirX: number; dirY: number } | null = null;
   private canvasAimPointerId: number | null = null;
   private canvasPointerCleanup: (() => void) | null = null;
+  private readonly throwAnimByPlayer = new Map<string, number>();
+  private readonly hitFlashByPlayer = new Map<string, number>();
 
   constructor(callbacks: GameControllerCallbacks) {
     this.callbacks = callbacks;
@@ -96,6 +101,9 @@ export class GameController {
 
     this.audio.setAutoplayListener((blocked) => {
       this.callbacks.onAutoplayBlockedChange(blocked);
+    });
+    this.audio.setAudioErrorListener((error) => {
+      this.callbacks.onAudioErrorChange(error);
     });
 
     this.inputManager.setActionCallbacks({
@@ -120,6 +128,12 @@ export class GameController {
       onDjState: (state) => {
         this.audio.syncDjState(state);
       },
+      onTvState: (state) => {
+        if (this.latestSnapshot) {
+          this.latestSnapshot = { ...this.latestSnapshot, tv: state };
+          this.callbacks.onSnapshot(this.latestSnapshot);
+        }
+      },
       onBalloonPopped: (event) => {
         this.renderer.spawnBurst(
           event.position.x,
@@ -129,6 +143,13 @@ export class GameController {
             : [event.color, '#fff3cf', '#f2c14e'],
           event.containedKey ? 28 : 16,
           event.containedKey ? 175 : 130,
+          'shard',
+        );
+        this.renderer.spawnImpactText(
+          event.position.x,
+          event.position.y - 36,
+          event.containedKey ? 'KEY!' : 'POP!',
+          event.containedKey ? '#ffe073' : event.color,
         );
         if (event.containedKey) {
           this.audio.playSfx('key');
@@ -210,9 +231,15 @@ export class GameController {
         });
       },
       onCakeBallHit: (event) => {
-        this.renderer.spawnBurst(event.position.x, event.position.y, ['#fff5e6', '#f28aa3', '#d9483b'], 18, 130);
+        const hitWords = ['SPLAT!', 'BONK!', 'POW!', 'BOOM!'];
+        const word = hitWords[Math.floor(Math.random() * hitWords.length)];
+        this.renderer.spawnBurst(event.position.x, event.position.y, ['#fff5e6', '#f28aa3', '#d9483b', '#ffe073'], 22, 155);
+        this.renderer.spawnImpactText(event.position.x, event.position.y - 26, word, '#fff5e6');
+        this.hitFlashByPlayer.set(event.targetId, Date.now() + 220);
         this.audio.playSfx('hit');
+        // Local-only camera shake when the local player is hit (never shakes remote cameras).
         if (event.targetId === this.localPlayerId) {
+          this.renderer.triggerScreenShake(7, 200);
           triggerHaptic('hit');
         }
       },
@@ -465,10 +492,20 @@ export class GameController {
 
   // === DEDICATED GAMEPLAY ACTIONS ===
 
-  async controlDj(action: DjAction): Promise<void> {
+  async controlDj(action: DjAction, trackId?: string): Promise<void> {
     this.audio.unlock();
-    const res = await this.network.controlDj(action);
+    const res = await this.network.controlDj(action, trackId);
     if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async controlTv(action: TvAction, imageId?: string): Promise<void> {
+    this.audio.unlock();
+    const res = await this.network.controlTv(action, imageId);
+    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  getDjPlaybackProgress(): { elapsedMs: number; durationMs: number; ratio: number } {
+    return this.audio.getPlaybackProgress();
   }
 
   async popNearestBalloon(): Promise<void> {
@@ -515,6 +552,9 @@ export class GameController {
     this.audio.unlock();
     const res = await this.network.throwCakeBall(aimX, aimY);
     if (res.ok) {
+      if (this.localPlayerId) {
+        this.throwAnimByPlayer.set(this.localPlayerId, Date.now() + 180);
+      }
       this.audio.playSfx('throw');
       triggerHaptic('throw');
     }
@@ -563,6 +603,8 @@ export class GameController {
       await this.popNearestBalloon();
     } else if (elig.nearDj) {
       this.callbacks.onOpenDjModal();
+    } else if (elig.nearTv) {
+      this.callbacks.onOpenTvModal();
     } else if (elig.canSendGift) {
       this.callbacks.onOpenGiftComposeModal();
     } else if (elig.canOpenGifts && elig.nearGiftCorner) {
@@ -652,6 +694,9 @@ export class GameController {
         break;
       case 'dj:updated':
         this.callbacks.onEventNotice(event.isPlaying ? 'DJ started the music!' : 'DJ paused the music.');
+        break;
+      case 'tv:updated':
+        this.callbacks.onEventNotice(event.isOn ? 'TV updated!' : 'TV turned off.');
         break;
       case 'balloon:popped':
         this.callbacks.onEventNotice(
@@ -753,6 +798,7 @@ export class GameController {
         previewMode: !this.inRoom,
         dynamic: {
           dj: this.latestSnapshot?.dj ?? null,
+          tv: this.latestSnapshot?.tv ?? null,
           balloons: this.latestSnapshot?.balloons.items ?? [],
           cake: this.latestSnapshot?.cake ?? null,
           gifts: this.latestSnapshot?.gifts ?? [],
@@ -772,6 +818,8 @@ export class GameController {
                   dirY: this.cakeAim.dirY,
                 }
               : null,
+          throwAnimByPlayer: this.throwAnimByPlayer,
+          hitFlashByPlayer: this.hitFlashByPlayer,
         },
       },
     );

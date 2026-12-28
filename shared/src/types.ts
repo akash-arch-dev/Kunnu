@@ -65,6 +65,10 @@ export interface Player {
   lastProcessedInputSeq: number;
   joinedAt: number;
   disconnectedAt: number | null;
+  /** Server-authoritative knockback velocity (px/sec) decayed by damping. */
+  knockbackVelocity?: Vec2;
+  /** Server epoch ms timestamp until which normal movement input is stunned. */
+  stunnedUntil?: number;
 }
 
 export interface Room {
@@ -102,10 +106,11 @@ export interface PlayerSnapshot {
 
 // === DJ SYSTEM ===
 
-export type DjAction = 'play' | 'pause' | 'next';
+export type DjAction = 'play' | 'pause' | 'next' | 'prev' | 'select';
 
 export interface DjState {
   trackIndex: number;
+  trackId: string | null;
   isPlaying: boolean;
   /** Server ms timestamp when the current playback segment started/resumed. */
   startedAtServerTime: number | null;
@@ -118,6 +123,26 @@ export interface DjState {
 
 export interface DjControlPayload {
   action: DjAction;
+  trackId?: string;
+  eventId?: string;
+}
+
+// === SHARED TV SYSTEM ===
+
+export type TvAction = 'power_on' | 'power_off' | 'toggle_power' | 'next' | 'prev' | 'random' | 'select';
+
+export interface TvState {
+  isOn: boolean;
+  currentImageId: string | null;
+  currentIndex: number;
+  revision: number;
+  updatedBy: string | null;
+  updatedAt: number;
+}
+
+export interface TvControlPayload {
+  action: TvAction;
+  imageId?: string;
   eventId?: string;
 }
 
@@ -256,6 +281,8 @@ export interface CakeBallSnapshot {
   position: Vec2;
   velocity: Vec2;
   radius: number;
+  ageMs?: number;
+  lifetimeMs?: number;
 }
 
 export interface CakeThrowPayload {
@@ -273,6 +300,8 @@ export interface CakeBallHitEvent {
   targetName: string;
   position: Vec2;
   durationMs: number;
+  stunDurationMs: number;
+  knockbackVelocity: Vec2;
   timestamp: number;
 }
 
@@ -339,6 +368,7 @@ export interface RoomSnapshot {
   serverTime: number;
   players: PlayerSnapshot[];
   dj: DjState;
+  tv: TvState;
   balloons: BalloonStateSnapshot;
   cake: CakeStateSnapshot;
   gifts: GiftSummary[];
@@ -391,6 +421,13 @@ export type GameEvent =
       roomCode: string;
       trackIndex: number;
       isPlaying: boolean;
+      timestamp: number;
+    }
+  | {
+      type: 'tv:updated';
+      roomCode: string;
+      isOn: boolean;
+      currentImageId: string | null;
       timestamp: number;
     }
   | {
@@ -538,6 +575,7 @@ export interface ServerToClientEvents {
   'room:error': (error: RoomErrorData) => void;
   'server:pong': (payload: { clientSentAt: number; serverTime: number }) => void;
   'dj:state': (state: DjState) => void;
+  'tv:state': (state: TvState) => void;
   'balloon:popped': (event: BalloonPoppedEvent) => void;
   'cake:state': (state: CakeStateSnapshot) => void;
   'cake:unlocked': (event: CakeUnlockedEvent) => void;
@@ -575,6 +613,10 @@ export interface ClientToServerEvents {
   'dj:control': (
     payload: DjControlPayload,
     callback?: (result: RoomActionResult<DjState>) => void,
+  ) => void;
+  'tv:control': (
+    payload: TvControlPayload,
+    callback?: (result: RoomActionResult<TvState>) => void,
   ) => void;
   'balloon:pop': (
     payload: BalloonPopPayload,

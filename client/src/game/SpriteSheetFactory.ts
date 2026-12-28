@@ -1147,5 +1147,40 @@ export function drawFurnitureProp(ctx: CanvasRenderingContext2D, prop: Furniture
       ctx.fillRect(x + 36, y + 12, 10, 4);
       break;
     }
+
+    case 'tv_stand': {
+      // Wooden media console legs & shadow
+      ctx.fillStyle = 'rgba(20, 10, 6, 0.34)';
+      ctx.fillRect(x + 4, y + height - 8, width - 8, 8);
+      ctx.fillStyle = '#3a2216';
+      ctx.fillRect(x + 10, y + height - 14, 10, 14);
+      ctx.fillRect(x + width - 20, y + height - 14, 10, 14);
+      // Walnut low cabinet base
+      ctx.fillStyle = '#4a2c1c';
+      ctx.fillRect(x + 2, y + height - 24, width - 4, 16);
+      ctx.fillStyle = '#6f432c';
+      ctx.fillRect(x + 4, y + height - 22, width - 8, 12);
+      ctx.fillStyle = '#2d1a11';
+      ctx.fillRect(x + 12, y + height - 19, 36, 7);
+      ctx.fillRect(x + width - 48, y + height - 19, 36, 7);
+      ctx.fillStyle = '#e0a94f';
+      ctx.fillRect(x + 28, y + height - 17, 4, 2);
+      ctx.fillRect(x + width - 32, y + height - 17, 4, 2);
+      // TV neck / pedestal
+      ctx.fillStyle = '#2a2d34';
+      ctx.fillRect(x + width / 2 - 14, y + height - 30, 28, 8);
+      ctx.fillRect(x + width / 2 - 6, y + height - 36, 12, 8);
+      // Outer retro-modern matte bezel frame (live screen drawn dynamically in Renderer)
+      ctx.fillStyle = '#1b1d24';
+      ctx.fillRect(x + 6, y, width - 12, height - 26);
+      ctx.fillStyle = '#323642';
+      ctx.fillRect(x + 8, y + 2, width - 16, height - 30);
+      ctx.fillStyle = '#101218';
+      ctx.fillRect(x + 12, y + 6, width - 24, height - 38);
+      // Tiny front speaker dots & bezel highlight
+      ctx.fillStyle = '#4b5060';
+      ctx.fillRect(x + 10, y + 2, width - 20, 2);
+      break;
+    }
   }
 }

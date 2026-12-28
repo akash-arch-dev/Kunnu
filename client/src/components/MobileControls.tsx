@@ -9,6 +9,7 @@ import {
   Smile,
   Sparkles,
   Target,
+  Tv,
   Zap,
 } from 'lucide-react';
 import { EMOTE_META, PARTY_EMOTES, type PartyEmote } from '@shared/index.ts';
@@ -24,6 +25,7 @@ interface MobileControlsProps {
   onThrowCake: (aimX?: number, aimY?: number) => void;
   onPopBalloon: () => void;
   onOpenDj: () => void;
+  onOpenTv: () => void;
   onOpenGift: () => void;
   onUnlockCake: () => void;
   onCutCake: () => void;
@@ -37,7 +39,7 @@ interface ActionButtonProps {
   testId: string;
   label: string;
   icon: ReactNode;
-  accent: 'gold' | 'pop' | 'dj' | 'gift' | 'fun' | 'neutral';
+  accent: 'gold' | 'pop' | 'dj' | 'tv' | 'gift' | 'fun' | 'neutral';
   badge?: number;
   disabled?: boolean;
   onTrigger: () => void;
@@ -55,6 +57,10 @@ const ACCENT_STYLES: Record<ActionButtonProps['accent'], { idle: string; active:
   dj: {
     idle: 'border-[#7de0cf]/90 bg-[#1f6b64]/90 text-[#e8fffb] shadow-[0_4px_14px_rgba(0,0,0,0.4)]',
     active: 'border-white bg-[#2c948b] scale-95',
+  },
+  tv: {
+    idle: 'border-[#91c4ff]/90 bg-[#1f4d78]/90 text-[#ecf6ff] shadow-[0_4px_14px_rgba(0,0,0,0.4)]',
+    active: 'border-white bg-[#2e6da6] scale-95',
   },
   gift: {
     idle: 'border-[#f5c878]/90 bg-[#7a3f7d]/90 text-[#fdf2ff] shadow-[0_4px_14px_rgba(0,0,0,0.4)]',
@@ -335,6 +341,7 @@ export function MobileControls({
   onThrowCake,
   onPopBalloon,
   onOpenDj,
+  onOpenTv,
   onOpenGift,
   onUnlockCake,
   onCutCake,
@@ -477,6 +484,17 @@ export function MobileControls({
               disabled={disabled}
               icon={<Disc3 className="h-4 w-4" aria-hidden="true" />}
               onTrigger={onOpenDj}
+            />
+          )}
+
+          {eligibility.nearTv && (
+            <PointerActionButton
+              testId="btn-action-tv"
+              label="TV"
+              accent="tv"
+              disabled={disabled}
+              icon={<Tv className="h-4 w-4" aria-hidden="true" />}
+              onTrigger={onOpenTv}
             />
           )}
 

@@ -431,5 +431,32 @@ describe('Socket.IO multiplayer integration', () => {
     });
     cFr.emit('emote:send', { emote: 'party' }, () => {});
     expect(await emoteSeen).toBe('party');
+
+    // Shared TV power toggle syncs to other players and late joiners
+    room.players.get(fr.data.playerId)!.position = { x: 202, y: 406 };
+    const tvStateSeen = new Promise<boolean>((resolve) => {
+      cBb2.once('tv:state', (tv) => resolve(tv.isOn));
+    });
+    const tvAck = await new Promise<RoomActionResult<{ isOn: boolean }>>((res) =>
+      cFr.emit('tv:control', { action: 'power_on' }, res),
+    );
+    expect(tvAck.ok).toBe(true);
+    expect(await tvStateSeen).toBe(true);
+
+    const lateClient = await connectSocket(url);
+    clients.push(lateClient);
+    const lateJoined = await new Promise<RoomActionResult<{ snapshot: RoomSnapshot }>>((res) =>
+      lateClient.emit('room:join', { roomCode: code, playerName: 'Maya', role: 'friend' }, res),
+    );
+    expect(lateJoined.ok).toBe(true);
+    if (lateJoined.ok) {
+      expect(lateJoined.data.snapshot.tv.isOn).toBe(true);
+    }
+
+    // Reject external URL injection over socket
+    const badTv = await new Promise<RoomActionResult<unknown>>((res) =>
+      cFr.emit('tv:control', { action: 'select', imageId: 'https://evil.test/x.png' }, res),
+    );
+    expect(badTv.ok).toBe(false);
   });
 });

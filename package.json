@@ -9,12 +9,13 @@
     "client"
   ],
   "scripts": {
-    "dev": "tsx server.ts",
-    "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.js",
+    "media:manifest": "node scripts/generate-media-manifest.mjs",
+    "dev": "node scripts/generate-media-manifest.mjs && tsx server.ts",
+    "build": "node scripts/generate-media-manifest.mjs && vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.js",
     "start": "node dist-server/server.js --prod",
     "preview": "vite preview",
-    "clean": "rm -rf dist dist-server server.js",
-    "typecheck": "tsc --noEmit -p shared/tsconfig.json && tsc --noEmit -p server/tsconfig.json && tsc --noEmit -p client/tsconfig.json",
+    "clean": "rm -rf dist dist-server server.js shared/src/generated",
+    "typecheck": "node scripts/generate-media-manifest.mjs && tsc --noEmit -p shared/tsconfig.json && tsc --noEmit -p server/tsconfig.json && tsc --noEmit -p client/tsconfig.json",
     "lint": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

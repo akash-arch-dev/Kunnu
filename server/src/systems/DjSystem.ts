@@ -2,6 +2,7 @@ import {
   DJ_TRACKS,
   type DjAction,
   type DjState,
+  type RoomActionResult,
 } from '@shared/index.ts';
 
 /**
@@ -18,8 +19,10 @@ export class DjSystem {
   private updatedBy: string | null = null;
 
   getState(): DjState {
+    const track = DJ_TRACKS[this.trackIndex] ?? DJ_TRACKS[0];
     return {
       trackIndex: this.trackIndex,
+      trackId: track ? track.id : null,
       isPlaying: this.isPlaying,
       startedAtServerTime: this.startedAtServerTime,
       pausedPositionMs: Math.max(0, Math.round(this.pausedPositionMs)),
@@ -35,7 +38,16 @@ export class DjSystem {
     return Math.max(0, this.pausedPositionMs + Math.max(0, now - this.startedAtServerTime));
   }
 
-  applyAction(action: DjAction, actorName: string, now: number): DjState {
+  applyAction(
+    action: DjAction,
+    actorName: string,
+    now: number,
+    trackId?: string,
+  ): RoomActionResult<DjState> {
+    if (DJ_TRACKS.length === 0) {
+      return { ok: true, data: this.getState() };
+    }
+
     switch (action) {
       case 'play': {
         if (!this.isPlaying) {
@@ -64,7 +76,36 @@ export class DjSystem {
         this.updatedBy = actorName;
         break;
       }
+      case 'prev': {
+        this.trackIndex = (this.trackIndex - 1 + DJ_TRACKS.length) % DJ_TRACKS.length;
+        this.pausedPositionMs = 0;
+        this.startedAtServerTime = this.isPlaying ? now : null;
+        this.revision += 1;
+        this.updatedBy = actorName;
+        break;
+      }
+      case 'select': {
+        if (!trackId) {
+          return {
+            ok: false,
+            error: { code: 'INVALID_PAYLOAD', message: 'Please specify a track ID.' },
+          };
+        }
+        const foundIndex = DJ_TRACKS.findIndex((t) => t.id === trackId);
+        if (foundIndex < 0) {
+          return {
+            ok: false,
+            error: { code: 'NOT_FOUND', message: 'That track is not in the DJ library.' },
+          };
+        }
+        this.trackIndex = foundIndex;
+        this.pausedPositionMs = 0;
+        this.startedAtServerTime = this.isPlaying ? now : null;
+        this.revision += 1;
+        this.updatedBy = actorName;
+        break;
+      }
     }
-    return this.getState();
+    return { ok: true, data: this.getState() };
   }
 }

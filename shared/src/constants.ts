@@ -64,31 +64,62 @@ export const CAKE_SLICE_COUNT = 4;
 export const GIFT_MESSAGE_MAX_LENGTH = 300;
 export const GIFT_MAX_PER_ROOM = 32;
 
+import {
+  DJ_MEDIA_ITEMS,
+  TV_MEDIA_ITEMS,
+  type DjMediaItem,
+  type TvMediaItem,
+} from './generated/mediaManifest.ts';
+
+export { TV_MEDIA_ITEMS, DJ_MEDIA_ITEMS };
+export type { TvMediaItem, DjMediaItem };
+
 export const INTERACTION_RANGE_DJ = 126;
 export const INTERACTION_RANGE_BALLOON = 88;
 export const INTERACTION_RANGE_CAKE = 132;
 export const INTERACTION_RANGE_GIFT = 136;
+export const INTERACTION_RANGE_TV = 138;
 export const INTERACTION_RANGE_PLAYER = 96;
 
 export const COOLDOWN_DJ_MS = 220;
 export const COOLDOWN_BALLOON_POP_MS = 180;
 export const COOLDOWN_CAKE_ACTION_MS = 250;
 export const COOLDOWN_GIFT_MS = 400;
-export const COOLDOWN_THROW_MS = 600;
+export const COOLDOWN_TV_MS = 180;
+export const COOLDOWN_THROW_MS = 800;
 export const COOLDOWN_EMOTE_MS = 1200;
 
-export const CAKE_BALL_SPEED = 420; // px/sec
+export const CAKE_BALL_SPEED = 460; // px/sec
 export const CAKE_BALL_RADIUS = 8;
-export const CAKE_BALL_LIFETIME_MS = 1200;
+export const CAKE_BALL_LIFETIME_MS = 1500;
 export const CAKE_BALL_MAX_ACTIVE = 16;
+export const CAKE_STUN_DURATION_MS = 200;
+export const CAKE_KNOCKBACK_STRENGTH = 440; // px/sec impulse
+export const CAKE_KNOCKBACK_MAX_VELOCITY = 520; // px/sec cap to prevent runaway stacking
+export const CAKE_KNOCKBACK_DAMPING = 9.5; // exponential decay factor per second
 export const CAKE_HIT_DURATION_MS = 4500;
 export const CAKE_SMEAR_DURATION_MS = 9000;
 export const CAKE_FED_DURATION_MS = 5000;
+export const BALLOON_PROJECTILE_HIT_RADIUS = 26;
+
+export const CAKE_PHYSICS_CONFIG = {
+  stunDurationMs: CAKE_STUN_DURATION_MS,
+  throwCooldownMs: COOLDOWN_THROW_MS,
+  projectileLifetimeMs: CAKE_BALL_LIFETIME_MS,
+  projectileSpeed: CAKE_BALL_SPEED,
+  projectileRadius: CAKE_BALL_RADIUS,
+  maxActiveProjectiles: CAKE_BALL_MAX_ACTIVE,
+  knockbackStrength: CAKE_KNOCKBACK_STRENGTH,
+  maxKnockbackVelocity: CAKE_KNOCKBACK_MAX_VELOCITY,
+  knockbackDamping: CAKE_KNOCKBACK_DAMPING,
+  balloonHitRadius: BALLOON_PROJECTILE_HIT_RADIUS,
+} as const;
 
 export const ITEM_TYPE_GOLDEN_KEY = 'golden_key';
 export const ITEM_TYPE_CAKE_SLICE = 'cake_slice';
 
 export const EFFECT_CAKE_HIT = 'cake_hit';
+export const EFFECT_CAKE_STUNNED = 'cake_stunned';
 export const EFFECT_CAKE_SMEARED = 'cake_smeared';
 export const EFFECT_CAKE_FED = 'cake_fed';
 
@@ -101,40 +132,40 @@ export interface DjTrackInfo {
   artist: string;
   bpm: number;
   source: 'synth' | 'audio';
+  synthPattern?: 0 | 1 | 2;
   url?: string;
   durationMs: number;
 }
 
-export const DJ_TRACKS: readonly DjTrackInfo[] = [
+const BUILTIN_DJ_TRACKS: readonly Omit<DjTrackInfo, 'index'>[] = [
   {
-    index: 0,
     id: 'sunset_groove',
     title: 'Sunset Groove',
     artist: 'Party Synth',
     bpm: 116,
     source: 'synth',
+    synthPattern: 0,
     durationMs: 16_552,
   },
   {
-    index: 1,
     id: 'pixel_confetti',
     title: 'Pixel Confetti',
     artist: 'Chiptune Crew',
     bpm: 128,
     source: 'synth',
+    synthPattern: 1,
     durationMs: 15_000,
   },
   {
-    index: 2,
     id: 'candlelight_jam',
     title: 'Candlelight Jam',
     artist: 'Lo-Fi Keys',
     bpm: 94,
     source: 'synth',
+    synthPattern: 2,
     durationMs: 20_426,
   },
   {
-    index: 3,
     id: 'birthday_anthem',
     title: 'Birthday Party Anthem',
     artist: 'Special Track',
@@ -143,7 +174,32 @@ export const DJ_TRACKS: readonly DjTrackInfo[] = [
     url: UPLOADED_TRACK_URL,
     durationMs: 10_000,
   },
-] as const;
+];
+
+const DISCOVERED_DJ_TRACKS: readonly Omit<DjTrackInfo, 'index'>[] = DJ_MEDIA_ITEMS.map((item) => ({
+  id: item.id,
+  title: item.title,
+  artist: 'Party Library',
+  bpm: 120,
+  source: 'audio' as const,
+  url: item.url,
+  durationMs: 180_000,
+}));
+
+export const DJ_TRACKS: readonly DjTrackInfo[] = [...DISCOVERED_DJ_TRACKS, ...BUILTIN_DJ_TRACKS].map(
+  (track, index) => ({
+    ...track,
+    index,
+  }),
+);
+
+export function getDjTrackById(trackId: string): DjTrackInfo | undefined {
+  return DJ_TRACKS.find((track) => track.id === trackId);
+}
+
+export function getTvMediaById(imageId: string): TvMediaItem | undefined {
+  return TV_MEDIA_ITEMS.find((item) => item.id === imageId);
+}
 
 export const PARTY_EMOTES = ['wave', 'cheer', 'heart', 'laugh', 'party', 'cake'] as const;
 export type PartyEmote = (typeof PARTY_EMOTES)[number];

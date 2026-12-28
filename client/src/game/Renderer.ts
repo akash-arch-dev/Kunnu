@@ -8,6 +8,7 @@ import {
   SPRITE_WIDTH,
   WORLD_FURNITURE_COLLIDERS,
   clamp,
+  getTvMediaById,
   type BalloonPublic,
   type CakeBallSnapshot,
   type CakeStateSnapshot,
@@ -15,6 +16,7 @@ import {
   type GiftSummary,
   type PartyEmote,
   type PlayerRole,
+  type TvState,
   type Vec2,
 } from '@shared/index.ts';
 import { AssetLoader, FACING_TO_ROW } from './AssetLoader.ts';
@@ -50,6 +52,7 @@ export interface CakeAimPreview {
 
 export interface DynamicWorldRenderState {
   dj: DjState | null;
+  tv: TvState | null;
   balloons: readonly BalloonPublic[];
   cake: CakeStateSnapshot | null;
   gifts: readonly GiftSummary[];
@@ -62,9 +65,12 @@ export interface DynamicWorldRenderState {
   cakeCutAnimUntil: number;
   finaleUntil: number;
   aimPreview: CakeAimPreview | null;
+  throwAnimByPlayer?: ReadonlyMap<string, number>;
+  hitFlashByPlayer?: ReadonlyMap<string, number>;
 }
 
 interface Particle {
+  active: boolean;
   x: number;
   y: number;
   vx: number;
@@ -74,6 +80,22 @@ interface Particle {
   life: number;
   maxLife: number;
   gravity: number;
+  shape: 'square' | 'shard';
+}
+
+interface FloatingImpactText {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+interface CachedTvImage {
+  url: string;
+  img: HTMLImageElement;
+  status: 'loading' | 'loaded' | 'error';
 }
 
 interface DrawableItem {
@@ -92,7 +114,15 @@ export class Renderer {
   private readonly camera: Camera;
   private readonly assets: AssetLoader;
   private readonly staticWorldCanvas: HTMLCanvasElement;
-  private readonly particles: Particle[] = [];
+  private readonly particlePool: Particle[] = [];
+  private poolCursor = 0;
+  private readonly floatingTexts: FloatingImpactText[] = [];
+  private readonly tvImageCache = new Map<string, CachedTvImage>();
+  private lastTvImageKey: string | null = null;
+  private tvFadeStartMs = 0;
+  private shakeUntil = 0;
+  private shakeDurationMs = 1;
+  private shakeStrength = 0;
 
   constructor(world: World, camera: Camera) {
     this.world = world;
@@ -101,62 +131,140 @@ export class Renderer {
       buildCharacterSpriteSheet(color, role),
     );
     this.staticWorldCanvas = buildStaticWorldCanvas();
-  }
 
-  spawnBurst(x: number, y: number, colors: readonly string[], count = 18, speed = 135): void {
-    for (let i = 0; i < count; i++) {
-      if (this.particles.length >= MAX_PARTICLES) {
-        this.particles.shift();
-      }
-      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
-      const mag = speed * (0.45 + Math.random() * 0.75);
-      this.particles.push({
-        x,
-        y,
-        vx: Math.cos(angle) * mag,
-        vy: Math.sin(angle) * mag - 45,
-        size: Math.random() > 0.45 ? 4 : 3,
-        color: colors[i % colors.length],
+    // Pre-allocate object pool to minimize GC pauses on Android browsers.
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      this.particlePool.push({
+        active: false,
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        size: 4,
+        color: '#ffffff',
         life: 0,
-        maxLife: 460 + Math.random() * 440,
+        maxLife: 1,
         gravity: 220,
+        shape: 'square',
       });
     }
+  }
+
+  private acquireParticle(): Particle {
+    for (let i = 0; i < this.particlePool.length; i++) {
+      const idx = (this.poolCursor + i) % this.particlePool.length;
+      if (!this.particlePool[idx].active) {
+        this.poolCursor = (idx + 1) % this.particlePool.length;
+        return this.particlePool[idx];
+      }
+    }
+    const recycled = this.particlePool[this.poolCursor];
+    this.poolCursor = (this.poolCursor + 1) % this.particlePool.length;
+    return recycled;
+  }
+
+  triggerScreenShake(strength = 6, durationMs = 180): void {
+    this.shakeStrength = Math.max(this.shakeStrength, strength);
+    this.shakeDurationMs = Math.max(80, durationMs);
+    this.shakeUntil = Date.now() + this.shakeDurationMs;
+  }
+
+  spawnImpactText(x: number, y: number, text: string, color = '#ffe588'): void {
+    if (this.floatingTexts.length >= 16) {
+      this.floatingTexts.shift();
+    }
+    this.floatingTexts.push({
+      x,
+      y,
+      text,
+      color,
+      life: 0,
+      maxLife: 760,
+    });
+  }
+
+  spawnBurst(
+    x: number,
+    y: number,
+    colors: readonly string[],
+    count = 18,
+    speed = 135,
+    shape: 'square' | 'shard' = 'square',
+  ): void {
+    for (let i = 0; i < count; i++) {
+      const p = this.acquireParticle();
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
+      const mag = speed * (0.45 + Math.random() * 0.75);
+      p.active = true;
+      p.x = x;
+      p.y = y;
+      p.vx = Math.cos(angle) * mag;
+      p.vy = Math.sin(angle) * mag - 45;
+      p.size = Math.random() > 0.45 ? 4 : 3;
+      p.color = colors[i % colors.length];
+      p.life = 0;
+      p.maxLife = 440 + Math.random() * 400;
+      p.gravity = shape === 'shard' ? 280 : 220;
+      p.shape = shape;
+    }
+  }
+
+  spawnFrostingTrail(x: number, y: number): void {
+    const p = this.acquireParticle();
+    p.active = true;
+    p.x = x + (Math.random() - 0.5) * 4;
+    p.y = y + (Math.random() - 0.5) * 4;
+    p.vx = (Math.random() - 0.5) * 20;
+    p.vy = -12 + Math.random() * 24;
+    p.size = Math.random() > 0.5 ? 3 : 2;
+    p.color = Math.random() > 0.35 ? '#fff5e6' : '#f28aa3';
+    p.life = 0;
+    p.maxLife = 220 + Math.random() * 140;
+    p.gravity = 45;
+    p.shape = 'square';
   }
 
   spawnConfettiShower(width: number, count = 30): void {
     const palette = ['#f2c14e', '#e05a5a', '#4ea89b', '#b45df0', '#fff3cf', '#6db368'];
     for (let i = 0; i < count; i++) {
-      if (this.particles.length >= MAX_PARTICLES) {
-        this.particles.shift();
-      }
-      this.particles.push({
-        x: Math.random() * width,
-        y: 20 + Math.random() * 140,
-        vx: (Math.random() - 0.5) * 55,
-        vy: 30 + Math.random() * 65,
-        size: Math.random() > 0.4 ? 5 : 4,
-        color: palette[i % palette.length],
-        life: 0,
-        maxLife: 1600 + Math.random() * 1200,
-        gravity: 38,
-      });
+      const p = this.acquireParticle();
+      p.active = true;
+      p.x = Math.random() * width;
+      p.y = 20 + Math.random() * 140;
+      p.vx = (Math.random() - 0.5) * 55;
+      p.vy = 30 + Math.random() * 65;
+      p.size = Math.random() > 0.4 ? 5 : 4;
+      p.color = palette[i % palette.length];
+      p.life = 0;
+      p.maxLife = 1600 + Math.random() * 1200;
+      p.gravity = 38;
+      p.shape = 'square';
     }
   }
 
   private updateParticles(dtMs: number): void {
-    if (this.particles.length === 0) return;
     const dtSec = Math.min(dtMs, 50) / 1000;
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
+    for (let i = 0; i < this.particlePool.length; i++) {
+      const p = this.particlePool[i];
+      if (!p.active) continue;
       p.life += dtMs;
       if (p.life >= p.maxLife) {
-        this.particles.splice(i, 1);
+        p.active = false;
         continue;
       }
       p.vy += p.gravity * dtSec;
       p.x += p.vx * dtSec;
       p.y += p.vy * dtSec;
+    }
+
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const ft = this.floatingTexts[i];
+      ft.life += dtMs;
+      if (ft.life >= ft.maxLife) {
+        this.floatingTexts.splice(i, 1);
+      } else {
+        ft.y -= dtSec * 36;
+      }
     }
   }
 
@@ -196,8 +304,18 @@ export class Renderer {
     ctx.fillStyle = '#1b120e';
     ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
 
+    let shakeX = 0;
+    let shakeY = 0;
+    const shakeNow = Date.now();
+    if (shakeNow < this.shakeUntil) {
+      const remaining = (this.shakeUntil - shakeNow) / this.shakeDurationMs;
+      const amp = this.shakeStrength * remaining;
+      shakeX = (Math.random() * 2 - 1) * amp;
+      shakeY = (Math.random() * 2 - 1) * amp;
+    }
+
     ctx.scale(transform.dpr, transform.dpr);
-    ctx.translate(transform.offsetX, transform.offsetY);
+    ctx.translate(transform.offsetX + shakeX, transform.offsetY + shakeY);
     ctx.scale(transform.scale, transform.scale);
     ctx.imageSmoothingEnabled = false;
 
@@ -246,6 +364,16 @@ export class Renderer {
               dynamic?.gifts ?? [],
               dynamic?.localRole ?? null,
             );
+          } else if (prop.kind === 'tv_stand') {
+            this.drawSharedTvScreen(
+              targetCtx,
+              prop.rect.x,
+              prop.rect.y,
+              prop.rect.width,
+              prop.rect.height,
+              elapsedMs,
+              dynamic?.tv ?? null,
+            );
           }
         },
       });
@@ -272,9 +400,12 @@ export class Renderer {
     const now = Date.now();
     for (const entity of entities) {
       const bubble = dynamic?.emotes.find((e) => e.playerId === entity.id && e.expiresAt > now) ?? null;
+      const throwUntil = dynamic?.throwAnimByPlayer?.get(entity.id) ?? 0;
+      const flashUntil = dynamic?.hitFlashByPlayer?.get(entity.id) ?? 0;
       drawQueue.push({
         sortY: entity.position.y,
-        draw: (targetCtx) => this.drawPlayer(targetCtx, entity, elapsedMs, bubble),
+        draw: (targetCtx) =>
+          this.drawPlayer(targetCtx, entity, elapsedMs, bubble, throwUntil > now, flashUntil > now),
       });
     }
 
@@ -289,10 +420,11 @@ export class Renderer {
     }
     if (dynamic?.projectiles) {
       for (const ball of dynamic.projectiles) {
-        this.drawCakeBall(ctx, ball);
+        this.drawCakeBall(ctx, ball, elapsedMs);
       }
     }
     this.drawParticles(ctx);
+    this.drawFloatingTexts(ctx);
 
     // Layer 5: Drifting dust motes, bunting & fairy lights
     this.drawSunbeamDustMotes(ctx, elapsedMs);
@@ -654,42 +786,196 @@ export class Renderer {
     }
   }
 
-  private drawCakeBall(ctx: CanvasRenderingContext2D, ball: CakeBallSnapshot): void {
-    const x = Math.round(ball.position.x);
-    const y = Math.round(ball.position.y);
+  private getOrLoadTvImage(url: string): CachedTvImage {
+    const existing = this.tvImageCache.get(url);
+    if (existing) {
+      return existing;
+    }
+    const img = new Image();
+    const record: CachedTvImage = { url, img, status: 'loading' };
+    img.onload = () => {
+      record.status = 'loaded';
+    };
+    img.onerror = () => {
+      record.status = 'error';
+    };
+    img.src = url;
+    this.tvImageCache.set(url, record);
+    return record;
+  }
 
-    // Shadow on floor
+  private drawSharedTvScreen(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    elapsedMs: number,
+    tv: TvState | null,
+  ): void {
+    const sx = x + 12;
+    const sy = y + 6;
+    const sw = width - 24;
+    const sh = height - 38;
+
+    const isOn = Boolean(tv?.isOn);
+    // Tiny power indicator LED on bezel
+    ctx.fillStyle = isOn ? '#5ce082' : '#d9483b';
+    ctx.fillRect(x + width - 16, y + height - 29, 4, 2);
+
+    if (!isOn) {
+      ctx.fillStyle = '#0c0e14';
+      ctx.fillRect(sx, sy, sw, sh);
+      // Subtle dark screen reflection diagonal
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+      ctx.fillRect(sx + 6, sy + 4, 18, 2);
+      ctx.fillRect(sx + 10, sy + 8, 12, 2);
+      return;
+    }
+
+    // Soft ambient screen glow onto wall/floor
+    ctx.save();
+    ctx.fillStyle = 'rgba(130, 195, 255, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(x + width / 2, sy + sh + 16, width * 0.62, 28, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    const media = tv?.currentImageId ? getTvMediaById(tv.currentImageId) : undefined;
+    const key = media ? media.id : '__empty__';
+    if (this.lastTvImageKey !== key) {
+      this.lastTvImageKey = key;
+      this.tvFadeStartMs = elapsedMs;
+    }
+    const fadeAlpha = clamp((elapsedMs - this.tvFadeStartMs) / 260, 0, 1);
+
+    ctx.fillStyle = '#182436';
+    ctx.fillRect(sx, sy, sw, sh);
+
+    if (!media) {
+      // Friendly pixel fallback screen when TV library is empty
+      ctx.fillStyle = '#243a56';
+      ctx.fillRect(sx + 2, sy + 2, sw - 4, sh - 4);
+      ctx.fillStyle = '#ffe27a';
+      ctx.font = 'bold 8px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('PARTY TV', sx + sw / 2, sy + sh / 2 - 2);
+      ctx.fillStyle = '#b9d6f2';
+      ctx.font = '7px monospace';
+      ctx.fillText('NO PHOTOS', sx + sw / 2, sy + sh / 2 + 8);
+      return;
+    }
+
+    const cached = this.getOrLoadTvImage(media.url);
+    if (cached.status === 'loaded' && cached.img.naturalWidth > 0) {
+      // Aspect-ratio preserving object-contain fit inside the pixel TV screen
+      const imgAspect = cached.img.naturalWidth / cached.img.naturalHeight;
+      const boxAspect = sw / sh;
+      let dw = sw;
+      let dh = sh;
+      if (imgAspect > boxAspect) {
+        dh = sw / imgAspect;
+      } else {
+        dw = sh * imgAspect;
+      }
+      const dx = sx + (sw - dw) / 2;
+      const dy = sy + (sh - dh) / 2;
+      ctx.save();
+      ctx.globalAlpha = fadeAlpha;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(cached.img, dx, dy, dw, dh);
+      ctx.restore();
+    } else if (cached.status === 'error') {
+      ctx.fillStyle = '#3a222b';
+      ctx.fillRect(sx + 2, sy + 2, sw - 4, sh - 4);
+      ctx.fillStyle = '#f28aa3';
+      ctx.font = 'bold 7px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('IMG ERROR', sx + sw / 2, sy + sh / 2 + 2);
+    } else {
+      ctx.fillStyle = '#2c4666';
+      ctx.fillRect(sx + 2, sy + 2, sw - 4, sh - 4);
+      const barW = 14 + Math.sin(elapsedMs * 0.008) * 10;
+      ctx.fillStyle = '#8cc5ff';
+      ctx.fillRect(sx + sw / 2 - barW / 2, sy + sh / 2 - 2, barW, 4);
+    }
+  }
+
+  private drawCakeBall(ctx: CanvasRenderingContext2D, ball: CakeBallSnapshot, elapsedMs: number): void {
+    const x = ball.position.x;
+    const y = ball.position.y;
+    const lifetimeMs = ball.lifetimeMs && ball.lifetimeMs > 0 ? ball.lifetimeMs : 1500;
+    const progress = clamp((ball.ageMs ?? 0) / lifetimeMs, 0, 1);
+    // Subtle vertical arc height illusion while preserving top-down floor collision shadow.
+    const arcZ = Math.sin(Math.min(1, progress * 1.45) * Math.PI) * 20;
+    const drawY = y - arcZ;
+    const spinAngle = (elapsedMs * 0.015) + progress * 12;
+
+    if (Math.random() < 0.55) {
+      this.spawnFrostingTrail(x, drawY);
+    }
+
+    // Ground shadow stays at true collision point
     ctx.fillStyle = 'rgba(24, 12, 8, 0.25)';
     ctx.beginPath();
-    ctx.ellipse(x, y + 10, 6, 3, 0, 0, Math.PI * 2);
+    ctx.ellipse(Math.round(x), Math.round(y + 10), Math.max(4, 7 - arcZ * 0.1), 3, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Frosting cake ball
+    // Rotating frosting cake ball
+    ctx.save();
+    ctx.translate(Math.round(x), Math.round(drawY));
+    ctx.rotate(spinAngle);
+
     ctx.fillStyle = '#5c3322';
     ctx.beginPath();
-    ctx.arc(x, y, ball.radius + 1, 0, Math.PI * 2);
+    ctx.arc(0, 0, ball.radius + 1, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#fff4e0';
     ctx.beginPath();
-    ctx.arc(x, y, ball.radius, 0, Math.PI * 2);
+    ctx.arc(0, 0, ball.radius, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#f28aa3';
     ctx.beginPath();
-    ctx.arc(x - 1, y - 2, ball.radius * 0.65, 0, Math.PI * 2);
+    ctx.arc(-1, -2, ball.radius * 0.65, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#d93d4a';
-    ctx.fillRect(x - 1, y - ball.radius + 1, 3, 3);
+    ctx.fillRect(-1, -ball.radius + 1, 3, 3);
+    ctx.fillStyle = '#ffe073';
+    ctx.fillRect(2, 1, 2, 2);
+    ctx.restore();
   }
 
   private drawParticles(ctx: CanvasRenderingContext2D): void {
-    for (let i = 0; i < this.particles.length; i++) {
-      const p = this.particles[i];
+    for (let i = 0; i < this.particlePool.length; i++) {
+      const p = this.particlePool[i];
+      if (!p.active) continue;
       const alpha = Math.max(0, 1 - p.life / p.maxLife);
       ctx.globalAlpha = alpha;
       ctx.fillStyle = p.color;
-      ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
+      if (p.shape === 'shard') {
+        ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size + 2, Math.max(2, p.size - 1));
+      } else {
+        ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
+      }
     }
     ctx.globalAlpha = 1;
+  }
+
+  private drawFloatingTexts(ctx: CanvasRenderingContext2D): void {
+    if (this.floatingTexts.length === 0) return;
+    ctx.save();
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'center';
+    for (let i = 0; i < this.floatingTexts.length; i++) {
+      const ft = this.floatingTexts[i];
+      const alpha = Math.max(0, 1 - ft.life / ft.maxLife);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = '#24140e';
+      ctx.fillText(ft.text, Math.round(ft.x + 1), Math.round(ft.y + 1));
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, Math.round(ft.x), Math.round(ft.y));
+    }
+    ctx.restore();
   }
 
   private drawFireplaceFlames(
@@ -790,9 +1076,26 @@ export class Renderer {
     entity: RenderableEntity,
     elapsedMs: number,
     bubble: ActiveEmoteBubble | null,
+    isThrowing = false,
+    isHitFlashing = false,
   ): void {
-    const px = Math.round(entity.position.x);
-    const py = Math.round(entity.position.y);
+    const stunShakeX = entity.isStunned ? Math.sin(elapsedMs * 0.08) * 3 : 0;
+    const throwLungeX = isThrowing
+      ? entity.facing === 'left'
+        ? -4
+        : entity.facing === 'right'
+          ? 4
+          : 0
+      : 0;
+    const throwLungeY = isThrowing
+      ? entity.facing === 'up'
+        ? -3
+        : entity.facing === 'down'
+          ? 3
+          : -2
+      : 0;
+    const px = Math.round(entity.position.x + stunShakeX + throwLungeX);
+    const py = Math.round(entity.position.y + throwLungeY);
     const isAway = entity.connectionStatus !== 'connected';
 
     ctx.save();
@@ -831,6 +1134,11 @@ export class Renderer {
       SPRITE_WIDTH,
       SPRITE_HEIGHT,
     );
+
+    if (isHitFlashing || entity.isStunned) {
+      ctx.fillStyle = 'rgba(255, 250, 235, 0.55)';
+      ctx.fillRect(drawX + 4, drawY + 6, SPRITE_WIDTH - 8, SPRITE_HEIGHT - 12);
+    }
 
     // Frosting splatter overlay when hit by a cake ball or face-smeared
     if (entity.isCakeSmeared || entity.isCakeHit) {
@@ -1169,7 +1477,11 @@ export class Renderer {
   }
 
   dispose(): void {
-    this.particles.length = 0;
+    for (let i = 0; i < this.particlePool.length; i++) {
+      this.particlePool[i].active = false;
+    }
+    this.floatingTexts.length = 0;
+    this.tvImageCache.clear();
     this.assets.clear();
   }
 }

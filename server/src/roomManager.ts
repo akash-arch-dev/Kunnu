@@ -1,12 +1,14 @@
 import crypto from 'node:crypto';
 import {
   BIRTHDAY_BOY_COLOR,
+  CAKE_KNOCKBACK_DAMPING,
   COOLDOWN_BALLOON_POP_MS,
   COOLDOWN_CAKE_ACTION_MS,
   COOLDOWN_DJ_MS,
   COOLDOWN_EMOTE_MS,
   COOLDOWN_GIFT_MS,
   COOLDOWN_THROW_MS,
+  COOLDOWN_TV_MS,
   FRIEND_COLORS,
   INPUT_BUFFER_MAX_PER_TICK,
   INTERACTION_RANGE_BALLOON,
@@ -23,7 +25,9 @@ import {
   ROOM_CODE_LENGTH,
   SIMULATION_TICK_RATE,
   isWithinRange,
+  resolveFurnitureCollisions,
   resolvePlayerCollisions,
+  resolveWorldBounds,
   stepPlayerMovement,
   type BalloonPoppedEvent,
   type CakeBallHitEvent,
@@ -50,6 +54,8 @@ import {
   type RoomActionResult,
   type RoomSnapshot,
   type SessionJoinedData,
+  type TvAction,
+  type TvState,
   type Vec2,
 } from '@shared/index.ts';
 import {
@@ -59,6 +65,7 @@ import {
   GiftSystem,
   InteractionSystem,
   ProjectileSystem,
+  TvSystem,
 } from './systems/index.ts';
 
 interface PendingInputState {
@@ -79,6 +86,7 @@ interface ManagedRoom extends Room {
   disconnectTimers: Map<string, ReturnType<typeof setTimeout>>;
   interaction: InteractionSystem;
   dj: DjSystem;
+  tv: TvSystem;
   balloons: BalloonSystem;
   cake: CakeSystem;
   projectiles: ProjectileSystem;
@@ -92,6 +100,7 @@ export interface RoomManagerOptions {
   onSnapshotImmediate?: (roomCode: string, snapshot: RoomSnapshot) => void;
   onLobbyChange?: (status: LobbyStatus) => void;
   onDjState?: (roomCode: string, state: DjState) => void;
+  onTvState?: (roomCode: string, state: TvState) => void;
   onBalloonPopped?: (roomCode: string, event: BalloonPoppedEvent) => void;
   onCakeUnlocked?: (roomCode: string, event: CakeUnlockedEvent) => void;
   onCakeCut?: (roomCode: string, event: CakeCutEvent) => void;
@@ -151,10 +160,11 @@ export function toRoomSnapshot(room: ManagedRoom, serverTime: number): RoomSnaps
     serverTime,
     players: Array.from(room.players.values()).map(toPlayerSnapshot),
     dj: room.dj.getState(),
+    tv: room.tv.getState(),
     balloons: room.balloons.getSnapshot(),
     cake: room.cake.getSnapshot(),
     gifts: room.gifts.getPublicSummaries(),
-    projectiles: room.projectiles.getSnapshots(),
+    projectiles: room.projectiles.getSnapshots(serverTime),
     finaleTriggeredAt: room.finaleTriggeredAt,
   };
 }
@@ -294,6 +304,8 @@ export class RoomManager {
       lastProcessedInputSeq: 0,
       joinedAt: now,
       disconnectedAt: null,
+      knockbackVelocity: { x: 0, y: 0 },
+      stunnedUntil: 0,
     };
   }
 
@@ -380,6 +392,7 @@ export class RoomManager {
       disconnectTimers: new Map(),
       interaction: new InteractionSystem(),
       dj: new DjSystem(),
+      tv: new TvSystem(this.now()),
       balloons: new BalloonSystem({ forcedKeyIndex: this.options.forcedKeyBalloonIndex }),
       cake: new CakeSystem(),
       projectiles: new ProjectileSystem(),
@@ -846,7 +859,12 @@ export class RoomManager {
 
   // === v0.2 / v0.3 / v1.0 GAMEPLAY ACTIONS ===
 
-  controlDj(socketId: string, action: DjAction, eventId?: string): RoomActionResult<DjState> {
+  controlDj(
+    socketId: string,
+    action: DjAction,
+    eventId?: string,
+    trackId?: string,
+  ): RoomActionResult<DjState> {
     const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
     if (!ctx.ok) return ctx;
     const { room, player } = ctx;
@@ -862,9 +880,14 @@ export class RoomManager {
     const cdErr = room.interaction.checkCooldown(player.id, 'dj', COOLDOWN_DJ_MS, now);
     if (cdErr) return { ok: false, error: cdErr };
 
+    const result = room.dj.applyAction(action, player.name, now, trackId);
+    if (!result.ok) {
+      return result;
+    }
+
     room.interaction.markCooldown(player.id, 'dj', now);
     room.interaction.recordEventId(eventId);
-    const nextState = room.dj.applyAction(action, player.name, now);
+    const nextState = result.data;
     room.dirty = true;
 
     this.options.onDjState?.(room.code, nextState);
@@ -873,6 +896,49 @@ export class RoomManager {
       roomCode: room.code,
       trackIndex: nextState.trackIndex,
       isPlaying: nextState.isPlaying,
+      timestamp: now,
+    });
+    this.pushImmediateSnapshot(room, now);
+    return { ok: true, data: nextState };
+  }
+
+  controlTv(
+    socketId: string,
+    action: TvAction,
+    eventId?: string,
+    imageId?: string,
+  ): RoomActionResult<TvState> {
+    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(eventId)) {
+      return { ok: true, data: room.tv.getState() };
+    }
+
+    const rangeErr = room.interaction.validateZoneProximity(player, 'tv_area');
+    if (rangeErr) return { ok: false, error: rangeErr };
+
+    const cdErr = room.interaction.checkCooldown(player.id, 'tv', COOLDOWN_TV_MS, now);
+    if (cdErr) return { ok: false, error: cdErr };
+
+    const result = room.tv.applyAction(action, player.name, now, imageId);
+    if (!result.ok) {
+      return result;
+    }
+
+    room.interaction.markCooldown(player.id, 'tv', now);
+    room.interaction.recordEventId(eventId);
+    const nextState = result.data;
+    room.dirty = true;
+
+    this.options.onTvState?.(room.code, nextState);
+    this.options.onEvent?.(room.code, {
+      type: 'tv:updated',
+      roomCode: room.code,
+      isOn: nextState.isOn,
+      currentImageId: nextState.currentImageId,
       timestamp: now,
     });
     this.pushImmediateSnapshot(room, now);
@@ -1419,6 +1485,7 @@ export class RoomManager {
 
         if (player.connectionStatus !== 'connected') {
           player.velocity = { x: 0, y: 0 };
+          player.knockbackVelocity = { x: 0, y: 0 };
           player.animationState = 'idle';
           continue;
         }
@@ -1428,11 +1495,20 @@ export class RoomManager {
           continue;
         }
 
+        const isStunned = typeof player.stunnedUntil === 'number' && now < player.stunnedUntil;
         let processedCount = 0;
         let movedThisTick = false;
 
         while (inputState.queue.length > 0 && processedCount < INPUT_BUFFER_MAX_PER_TICK) {
           const input = inputState.queue.shift()!;
+          if (isStunned) {
+            // During the 200ms hit stun, block normal movement control while still
+            // acknowledging input sequences so reconciliation never snaps/teleports.
+            player.lastProcessedInputSeq = input.seq;
+            processedCount++;
+            continue;
+          }
+
           const stepDt = Math.min(input.dt, 1 / SIMULATION_TICK_RATE + 0.02);
           const result = stepPlayerMovement(
             player.position,
@@ -1462,7 +1538,10 @@ export class RoomManager {
           processedCount++;
         }
 
-        if (processedCount === 0) {
+        if (isStunned) {
+          player.velocity = { x: 0, y: 0 };
+          player.animationState = 'idle';
+        } else if (processedCount === 0) {
           if (player.velocity.x !== 0 || player.velocity.y !== 0 || player.animationState !== 'idle') {
             player.velocity = { x: 0, y: 0 };
             player.animationState = 'idle';
@@ -1470,6 +1549,33 @@ export class RoomManager {
           }
         } else if (movedThisTick) {
           anyChanged = true;
+        }
+
+        // Apply server-authoritative knockback displacement with geometry collision & damping.
+        const kb = player.knockbackVelocity;
+        if (kb && (Math.abs(kb.x) > 0.1 || Math.abs(kb.y) > 0.1)) {
+          const nextRaw = {
+            x: player.position.x + kb.x * clampedDt,
+            y: player.position.y + kb.y * clampedDt,
+          };
+          const afterFurniture = resolveFurnitureCollisions(nextRaw, PLAYER_COLLIDER_RADIUS);
+          const afterBounds = resolveWorldBounds(afterFurniture, PLAYER_COLLIDER_RADIUS);
+          if (
+            Math.abs(afterBounds.x - player.position.x) > 0.01 ||
+            Math.abs(afterBounds.y - player.position.y) > 0.01
+          ) {
+            anyChanged = true;
+          }
+          player.position = afterBounds;
+
+          const decay = Math.exp(-CAKE_KNOCKBACK_DAMPING * clampedDt);
+          const nextKbX = kb.x * decay;
+          const nextKbY = kb.y * decay;
+          if (Math.hypot(nextKbX, nextKbY) < 4) {
+            player.knockbackVelocity = { x: 0, y: 0 };
+          } else {
+            player.knockbackVelocity = { x: nextKbX, y: nextKbY };
+          }
         }
 
         bodies.push(player);
@@ -1488,11 +1594,46 @@ export class RoomManager {
         }
       }
 
-      // Advance authoritative cake-ball projectiles.
+      // Advance authoritative cake-ball projectiles (player knockback/stun + balloon popping).
       if (room.projectiles.hasActive()) {
-        const projStep = room.projectiles.step(room.code, bodies, clampedDt, now);
+        const balloonItems = room.balloons.getSnapshot().items;
+        const projStep = room.projectiles.step(room.code, bodies, clampedDt, now, balloonItems);
         if (projStep.changed) {
           anyChanged = true;
+        }
+        if (projStep.balloonHits.length > 0) {
+          const birthdayBoy = this.findBirthdayBoy(room);
+          for (let i = 0; i < projStep.balloonHits.length; i++) {
+            const bHit = projStep.balloonHits[i];
+            const owner = room.players.get(bHit.ownerId);
+            if (!owner) continue;
+            const popResult = room.balloons.pop(bHit.balloonId, owner, birthdayBoy, now);
+            if (!popResult.ok) continue;
+
+            const poppedEvent: BalloonPoppedEvent = {
+              roomCode: room.code,
+              balloonId: popResult.data.balloon.id,
+              index: popResult.data.balloon.index,
+              position: popResult.data.balloon.position,
+              color: popResult.data.balloon.color,
+              poppedByPlayerId: owner.id,
+              poppedByName: owner.name,
+              containedKey: popResult.data.containedKey,
+              keyHolderId: popResult.data.keyHolderId,
+              keyPendingForBirthdayBoy: popResult.data.keyPendingForBirthdayBoy,
+              balloons: popResult.data.snapshot,
+              timestamp: now,
+            };
+            this.options.onBalloonPopped?.(room.code, poppedEvent);
+            this.options.onEvent?.(room.code, {
+              type: 'balloon:popped',
+              roomCode: room.code,
+              playerName: owner.name,
+              containedKey: popResult.data.containedKey,
+              timestamp: now,
+            });
+            anyChanged = true;
+          }
         }
         for (let i = 0; i < projStep.hits.length; i++) {
           const hit = projStep.hits[i];

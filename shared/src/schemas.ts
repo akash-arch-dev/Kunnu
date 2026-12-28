@@ -146,18 +146,42 @@ export const playerSnapshotSchema = z.object({
 
 // === v0.2 / v0.3 / v1.0 ACTION SCHEMAS ===
 
+const mediaIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(96)
+  .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid media ID.');
+
 export const djControlPayloadSchema = z.object({
-  action: z.enum(['play', 'pause', 'next']),
+  action: z.enum(['play', 'pause', 'next', 'prev', 'select']),
+  trackId: mediaIdSchema.optional(),
   eventId: idempotencyEventIdSchema,
 });
 
 export const djStateSchema = z.object({
-  trackIndex: z.number().int().min(0).max(DJ_TRACKS.length - 1),
+  trackIndex: z.number().int().min(0).max(Math.max(0, DJ_TRACKS.length - 1)),
+  trackId: z.string().max(96).nullable(),
   isPlaying: z.boolean(),
   startedAtServerTime: z.number().finite().nullable(),
   pausedPositionMs: z.number().finite().min(0),
   revision: z.number().int().min(0),
   updatedBy: z.string().max(64).nullable(),
+});
+
+export const tvControlPayloadSchema = z.object({
+  action: z.enum(['power_on', 'power_off', 'toggle_power', 'next', 'prev', 'random', 'select']),
+  imageId: mediaIdSchema.optional(),
+  eventId: idempotencyEventIdSchema,
+});
+
+export const tvStateSchema = z.object({
+  isOn: z.boolean(),
+  currentImageId: z.string().max(96).nullable(),
+  currentIndex: z.number().int().min(-1),
+  revision: z.number().int().min(0),
+  updatedBy: z.string().max(64).nullable(),
+  updatedAt: z.number().finite(),
 });
 
 export const balloonPopPayloadSchema = z.object({
@@ -264,6 +288,8 @@ export const cakeBallSnapshotSchema = z.object({
     y: z.number().finite(),
   }),
   radius: z.number().finite().positive(),
+  ageMs: z.number().finite().min(0).optional(),
+  lifetimeMs: z.number().finite().positive().optional(),
 });
 
 export const emoteSendPayloadSchema = z.object({
@@ -280,6 +306,7 @@ export const roomSnapshotSchema = z.object({
   serverTime: z.number().finite(),
   players: z.array(playerSnapshotSchema).max(MAX_PLAYERS_PER_ROOM),
   dj: djStateSchema,
+  tv: tvStateSchema,
   balloons: balloonStateSnapshotSchema,
   cake: cakeStateSnapshotSchema,
   gifts: z.array(giftSummarySchema).max(GIFT_MAX_PER_ROOM),
@@ -330,8 +357,15 @@ export const gameEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('dj:updated'),
     roomCode: roomCodeSchema,
-    trackIndex: z.number().int().min(0).max(DJ_TRACKS.length - 1),
+    trackIndex: z.number().int().min(0).max(Math.max(0, DJ_TRACKS.length - 1)),
     isPlaying: z.boolean(),
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('tv:updated'),
+    roomCode: roomCodeSchema,
+    isOn: z.boolean(),
+    currentImageId: z.string().max(96).nullable(),
     timestamp: z.number().finite(),
   }),
   z.object({

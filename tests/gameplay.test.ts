@@ -1,14 +1,21 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   BALLOON_COUNT,
+  CAKE_KNOCKBACK_MAX_VELOCITY,
   CAKE_SLICE_COUNT,
+  CAKE_STUN_DURATION_MS,
+  COOLDOWN_THROW_MS,
   DJ_TRACKS,
   EFFECT_CAKE_FED,
   EFFECT_CAKE_HIT,
   EFFECT_CAKE_SMEARED,
+  EFFECT_CAKE_STUNNED,
   ITEM_TYPE_CAKE_SLICE,
   ITEM_TYPE_GOLDEN_KEY,
   PARTY_ZONES,
+  PLAYABLE_BOUNDS,
+  PLAYER_COLLIDER_RADIUS,
+  tvControlPayloadSchema,
   type PartyFinaleEvent,
 } from '@shared/index.ts';
 import { RoomManager } from '@server/roomManager.ts';
@@ -53,8 +60,9 @@ describe('Birthday Party Room v0.2/v0.3/v1.0 gameplay systems', () => {
     if (!played.ok) return;
     expect(played.data.isPlaying).toBe(true);
     expect(played.data.revision).toBe(1);
-    expect(DJ_TRACKS).toHaveLength(4);
-    expect(DJ_TRACKS[3].source).toBe('audio');
+    expect(DJ_TRACKS.length).toBeGreaterThanOrEqual(4);
+    expect(DJ_TRACKS.some((t) => t.source === 'audio')).toBe(true);
+    expect(played.data.trackId).toBe(DJ_TRACKS[0].id);
 
     clock += 2500;
     const paused = manager.controlDj('s-bb', 'pause');
@@ -64,7 +72,7 @@ describe('Birthday Party Room v0.2/v0.3/v1.0 gameplay systems', () => {
     expect(paused.data.pausedPositionMs).toBe(2500);
     expect(paused.data.revision).toBe(2);
 
-    // Cycle through all tracks and wrap back to 0
+    // Cycle forward through all tracks and wrap back to 0
     for (let i = 1; i <= DJ_TRACKS.length; i++) {
       clock += 300;
       const next = manager.controlDj('s-bb', 'next');
@@ -73,6 +81,24 @@ describe('Birthday Party Room v0.2/v0.3/v1.0 gameplay systems', () => {
         expect(next.data.trackIndex).toBe(i % DJ_TRACKS.length);
       }
     }
+
+    // Previous wraps cleanly to last track
+    clock += 300;
+    const prev = manager.controlDj('s-bb', 'prev');
+    expect(prev.ok).toBe(true);
+    if (prev.ok) {
+      expect(prev.data.trackIndex).toBe(DJ_TRACKS.length - 1);
+    }
+
+    // Select specific track by ID, reject unknown trackId
+    clock += 300;
+    const selected = manager.controlDj('s-bb', 'select', undefined, DJ_TRACKS[1].id);
+    expect(selected.ok).toBe(true);
+    if (selected.ok) {
+      expect(selected.data.trackId).toBe(DJ_TRACKS[1].id);
+    }
+    clock += 300;
+    expect(manager.controlDj('s-bb', 'select', undefined, 'does_not_exist').ok).toBe(false);
   });
 
   it('spawns 12 unique balloons, keeps keyBalloonId private, and delivers key even if BB joins later', () => {
@@ -273,5 +299,180 @@ describe('Birthday Party Room v0.2/v0.3/v1.0 gameplay systems', () => {
     const pauseRes = manager.controlDj('s-bb', 'pause', 'evt-dj-2');
     expect(pauseRes.ok).toBe(true);
     expect(manager.controlDj('s-bb', 'next', 'evt-dj-3').ok).toBe(false);
+  });
+
+  it('enforces exact 200ms cake stun, knockback velocity cap, wall clamping, no self-hit, and 800ms cooldown', () => {
+    let clock = 2_000_000;
+    const hitEvents: Array<{ stunDurationMs: number; knockbackVelocity: { x: number; y: number } }> = [];
+    const manager = createManager({
+      now: () => clock,
+      onCakeBallHit: (_code, evt) => hitEvents.push(evt),
+    });
+    const bb = manager.createRoom('s-bb', 'Kunnu', 'birthday_boy');
+    if (!bb.ok) throw new Error('create failed');
+    const code = bb.data.roomCode;
+    const fr = manager.joinRoom('s-fr', code, 'Sam', 'friend');
+    if (!fr.ok) throw new Error('join failed');
+
+    // Place friend and BB in open central floor
+    placePlayer(manager, code, fr.data.playerId, 600, 620);
+    placePlayer(manager, code, bb.data.playerId, 660, 620);
+
+    // Throw hits BB
+    expect(manager.throwCakeBall('s-fr', 1, 0).ok).toBe(true);
+    // Cooldown enforced strictly at 800ms
+    clock += COOLDOWN_THROW_MS - 100;
+    expect(manager.throwCakeBall('s-fr', 1, 0).ok).toBe(false);
+    clock += 100;
+
+    // Drain the first projectile before resetting positions for the stun-window test
+    for (let i = 0; i < 15; i++) {
+      clock += 20;
+      manager.tick(0.02);
+    }
+    clock += CAKE_STUN_DURATION_MS + 100;
+    manager.tick(0.02);
+
+    // Reset BB position and verify a single fresh hit applies exact 200ms stun
+    placePlayer(manager, code, fr.data.playerId, 560, 620);
+    placePlayer(manager, code, bb.data.playerId, 610, 620);
+    hitEvents.length = 0;
+
+    expect(manager.throwCakeBall('s-fr', 1, 0).ok).toBe(true);
+    let hitAt = 0;
+    for (let i = 0; i < 12; i++) {
+      clock += 20;
+      manager.tick(0.02);
+      if (hitEvents.length > 0 && hitAt === 0) {
+        hitAt = clock;
+        break;
+      }
+    }
+
+    expect(hitEvents.length).toBe(1);
+    expect(hitEvents[0].stunDurationMs).toBe(CAKE_STUN_DURATION_MS);
+    expect(hitEvents[0].stunDurationMs).toBe(200);
+    expect(hitEvents[0].knockbackVelocity.x).toBeGreaterThan(0);
+    expect(
+      Math.hypot(hitEvents[0].knockbackVelocity.x, hitEvents[0].knockbackVelocity.y),
+    ).toBeLessThanOrEqual(CAKE_KNOCKBACK_MAX_VELOCITY + 0.01);
+
+    const bbSnapDuringStun = manager.getRoomSnapshot(code)!.players.find((p) => p.id === bb.data.playerId)!;
+    expect(bbSnapDuringStun.statusEffects.some((e) => e.effectType === EFFECT_CAKE_STUNNED)).toBe(true);
+
+    // Normal input during stun is ignored (no normal movement control)
+    const xBeforeInput = bbSnapDuringStun.position.x;
+    manager.enqueueInput('s-bb', { seq: 1, moveX: -1, moveY: 0, dt: 0.03, timestamp: clock });
+    clock += 50;
+    manager.tick(0.05);
+    const bbAfterStunnedInput = manager.getRoomSnapshot(code)!.players.find((p) => p.id === bb.data.playerId)!;
+    // Knockback pushes right (+X); moving left (-X) must not pull BB back during stun
+    expect(bbAfterStunnedInput.position.x).toBeGreaterThanOrEqual(xBeforeInput);
+
+    // After exact 200ms expires, stun clears and normal movement resumes
+    clock = hitAt + CAKE_STUN_DURATION_MS + 10;
+    manager.tick(0.03);
+    const bbAfterExpiry = manager.getRoomSnapshot(code)!.players.find((p) => p.id === bb.data.playerId)!;
+    expect(bbAfterExpiry.statusEffects.some((e) => e.effectType === EFFECT_CAKE_STUNNED)).toBe(false);
+
+    // Wall clamping during heavy knockback near east wall
+    placePlayer(manager, code, fr.data.playerId, PLAYABLE_BOUNDS.maxX - 90, 620);
+    placePlayer(manager, code, bb.data.playerId, PLAYABLE_BOUNDS.maxX - 30, 620);
+    clock += COOLDOWN_THROW_MS + 50;
+    expect(manager.throwCakeBall('s-fr', 1, 0).ok).toBe(true);
+    for (let i = 0; i < 20; i++) {
+      clock += 33;
+      manager.tick(1 / 30);
+    }
+    const bbClamped = manager.getRoomSnapshot(code)!.players.find((p) => p.id === bb.data.playerId)!;
+    expect(bbClamped.position.x).toBeLessThanOrEqual(PLAYABLE_BOUNDS.maxX - PLAYER_COLLIDER_RADIUS + 0.01);
+
+    // Self-hit prevented: lone thrower never gets stunned
+    placePlayer(manager, code, fr.data.playerId, 700, 700);
+    placePlayer(manager, code, bb.data.playerId, 1400, 820);
+    clock += COOLDOWN_THROW_MS + 50;
+    expect(manager.throwCakeBall('s-fr', 0, 1).ok).toBe(true);
+    for (let i = 0; i < 10; i++) {
+      clock += 33;
+      manager.tick(1 / 30);
+    }
+    const frSelf = manager.getRoomSnapshot(code)!.players.find((p) => p.id === fr.data.playerId)!;
+    expect(frSelf.statusEffects.some((e) => e.effectType === EFFECT_CAKE_STUNNED)).toBe(false);
+  });
+
+  it('pops balloons with cake balls atomically and discovers/delivers the hidden golden key', () => {
+    let clock = 2_500_000;
+    const poppedEvents: Array<{ balloonId: string; containedKey: boolean }> = [];
+    const manager = createManager({
+      now: () => clock,
+      forcedKeyBalloonIndex: 0,
+      onBalloonPopped: (_code, evt) =>
+        poppedEvents.push({ balloonId: evt.balloonId, containedKey: evt.containedKey }),
+    });
+
+    const fr = manager.createRoom('s-fr', 'Sam', 'friend');
+    if (!fr.ok) throw new Error('create failed');
+    const code = fr.data.roomCode;
+    const targetBalloon = fr.data.snapshot.balloons.items[0];
+
+    // Stand west of balloon and shoot east directly into it
+    placePlayer(manager, code, fr.data.playerId, targetBalloon.position.x - 90, targetBalloon.position.y - 12);
+    expect(manager.throwCakeBall('s-fr', 1, 0).ok).toBe(true);
+    for (let i = 0; i < 15; i++) {
+      clock += 30;
+      manager.tick(0.03);
+    }
+
+    expect(poppedEvents).toHaveLength(1);
+    expect(poppedEvents[0].balloonId).toBe(targetBalloon.id);
+    expect(poppedEvents[0].containedKey).toBe(true);
+
+    // Balloon stays popped only once and key is pending for Birthday Boy
+    const afterSnap = manager.getRoomSnapshot(code)!;
+    expect(afterSnap.balloons.items[0].popped).toBe(true);
+    expect(afterSnap.balloons.keyDiscovered).toBe(true);
+    expect(afterSnap.balloons.keyPendingForBirthdayBoy).toBe(true);
+
+    // Late-joining Birthday Boy automatically receives the key
+    const bb = manager.joinRoom('s-bb', code, 'Kunnu', 'birthday_boy');
+    expect(bb.ok).toBe(true);
+    if (!bb.ok) return;
+    const bbSnap = bb.data.snapshot.players.find((p) => p.id === bb.data.playerId)!;
+    expect(bbSnap.inventory.items.some((item) => item.itemType === ITEM_TYPE_GOLDEN_KEY)).toBe(true);
+  });
+
+  it('controls shared TV with proximity validation and rejects arbitrary external URLs', () => {
+    let clock = 3_000_000;
+    const manager = createManager({ now: () => clock });
+    const fr = manager.createRoom('s-fr', 'Sam', 'friend');
+    if (!fr.ok) throw new Error('create failed');
+    const code = fr.data.roomCode;
+
+    // Out of range rejected
+    placePlayer(manager, code, fr.data.playerId, 1400, 820);
+    expect(manager.controlTv('s-fr', 'toggle_power').ok).toBe(false);
+
+    // Move to TV zone
+    placePlayer(manager, code, fr.data.playerId, PARTY_ZONES.tv_area.center.x, PARTY_ZONES.tv_area.center.y);
+    const on = manager.controlTv('s-fr', 'power_on');
+    expect(on.ok).toBe(true);
+    if (on.ok) expect(on.data.isOn).toBe(true);
+
+    clock += 300;
+    const off = manager.controlTv('s-fr', 'power_off');
+    expect(off.ok).toBe(true);
+    if (off.ok) expect(off.data.isOn).toBe(false);
+
+    // Unknown image ID rejected server-side
+    clock += 300;
+    expect(manager.controlTv('s-fr', 'select', undefined, 'evil_custom_image').ok).toBe(false);
+
+    // Arbitrary external URL rejected at Zod boundary
+    expect(
+      tvControlPayloadSchema.safeParse({
+        action: 'select',
+        imageId: 'https://evil.example/pic.png',
+      }).success,
+    ).toBe(false);
   });
 });

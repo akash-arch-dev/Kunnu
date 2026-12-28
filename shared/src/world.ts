@@ -3,6 +3,7 @@ import {
   INTERACTION_RANGE_CAKE,
   INTERACTION_RANGE_DJ,
   INTERACTION_RANGE_GIFT,
+  INTERACTION_RANGE_TV,
   PLAYABLE_BOUNDS,
   TILE_SIZE,
   WORLD_HEIGHT,
@@ -37,7 +38,8 @@ export type FurnitureKind =
   | 'potted_plant'
   | 'tall_tree'
   | 'floor_lamp'
-  | 'record_stand';
+  | 'record_stand'
+  | 'tv_stand';
 
 export interface FurnitureProp {
   id: string;
@@ -82,7 +84,13 @@ export interface FramedArtPlacement {
   variant: number;
 }
 
-export type PartyZoneId = 'dj_corner' | 'balloon_area' | 'cake_area' | 'social_area' | 'gift_corner';
+export type PartyZoneId =
+  | 'dj_corner'
+  | 'balloon_area'
+  | 'cake_area'
+  | 'social_area'
+  | 'gift_corner'
+  | 'tv_area';
 
 export interface PartyZoneDefinition {
   id: PartyZoneId;
@@ -163,6 +171,13 @@ export const PARTY_ZONES: Record<PartyZoneId, PartyZoneDefinition> = {
     center: { x: 1368, y: 742 },
     bounds: { x: 1180, y: 584, width: 364, height: 312 },
     interactionRadius: INTERACTION_RANGE_GIFT,
+  },
+  tv_area: {
+    id: 'tv_area',
+    label: 'Shared TV',
+    center: { x: 202, y: 406 },
+    bounds: { x: 108, y: 342, width: 188, height: 120 },
+    interactionRadius: INTERACTION_RANGE_TV,
   },
 };
 
@@ -409,7 +424,14 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
       sortY: 512,
     },
 
-    // === ZONE 4: WEST SOCIAL LOUNGE ===
+    // === ZONE 4: WEST SOCIAL LOUNGE & SHARED TV ===
+    {
+      id: 'tv_console_main',
+      kind: 'tv_stand',
+      rect: { x: 140, y: 356, width: 124, height: 74 },
+      collider: { x: 144, y: 386, width: 116, height: 40 },
+      sortY: 424,
+    },
     {
       id: 'sofa_west_main',
       kind: 'sofa_lounge',

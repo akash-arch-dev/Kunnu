@@ -1,4 +1,4 @@
-import { DJ_TRACKS, UPLOADED_TRACK_URL, type DjState } from '@shared/index.ts';
+import { DJ_TRACKS, type DjState, type DjTrackInfo } from '@shared/index.ts';
 
 export type SfxKind =
   | 'pop'
@@ -22,21 +22,24 @@ export interface AudioSettings {
 
 /**
  * Synchronized local party audio engine:
- * - Track 0..2: Original synthesized Web Audio API music loops (no external files)
- * - Track 3: User-uploaded birthday party MP3 (/assets/aistudio/muc_c97cecc3.mp3)
- * - Independent musicVolume, sfxVolume, and mute settings
- * - Single reusable AudioContext initialized/resumed on first user interaction
+ * - Plays build-time discovered tracks from client/public/assets/media/dj/
+ * - Falls back cleanly to built-in synthesized Web Audio loops + uploaded anthem
+ * - Guards against rapid track switches, autoplay restrictions, and missing/broken audio files
+ * - Independent musicVolume (with spatial DJ distance attenuation), sfxVolume, and mute settings
  */
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private audioEl: HTMLAudioElement | null = null;
+  private currentAudioUrl: string | null = null;
+  private playbackGeneration = 0;
   private synthTimer: ReturnType<typeof setInterval> | null = null;
   private synthStep = 0;
   private activeDjState: DjState | null = null;
   private serverOffsetMs = 0;
   private autoplayBlocked = false;
+  private audioError: string | null = null;
   private settings: AudioSettings = {
     musicVolume: 0.65,
     sfxVolume: 0.75,
@@ -44,9 +47,25 @@ export class AudioEngine {
   };
   private spatialGain = 1;
   private onAutoplayBlockedChange?: (blocked: boolean) => void;
+  private onAudioErrorChange?: (error: string | null) => void;
 
   setAutoplayListener(listener: (blocked: boolean) => void): void {
     this.onAutoplayBlockedChange = listener;
+  }
+
+  setAudioErrorListener(listener: (error: string | null) => void): void {
+    this.onAudioErrorChange = listener;
+  }
+
+  getAudioError(): string | null {
+    return this.audioError;
+  }
+
+  private setAudioError(message: string | null): void {
+    if (this.audioError !== message) {
+      this.audioError = message;
+      this.onAudioErrorChange?.(message);
+    }
   }
 
   setServerClockOffset(offsetMs: number): void {
@@ -129,20 +148,31 @@ export class AudioEngine {
     return this.ctx;
   }
 
-  private ensureAudioElement(): HTMLAudioElement | null {
+  private ensureAudioElement(url: string): HTMLAudioElement | null {
     if (typeof Audio === 'undefined') return null;
     if (!this.audioEl) {
       try {
-        const el = new Audio(UPLOADED_TRACK_URL);
+        const el = new Audio();
         el.loop = true;
         el.preload = 'metadata';
         el.crossOrigin = 'anonymous';
         this.audioEl = el;
-        this.applyVolumeGains();
       } catch {
         return null;
       }
     }
+
+    if (this.currentAudioUrl !== url) {
+      try {
+        this.audioEl.pause();
+      } catch {
+        // ignore
+      }
+      this.currentAudioUrl = url;
+      this.audioEl.src = url;
+      this.audioEl.load();
+    }
+    this.applyVolumeGains();
     return this.audioEl;
   }
 
@@ -180,6 +210,33 @@ export class AudioEngine {
     this.applyDjPlayback();
   }
 
+  getActiveTrack(): DjTrackInfo | null {
+    const state = this.activeDjState;
+    if (!state) return DJ_TRACKS[0] ?? null;
+    if (state.trackId) {
+      const byId = DJ_TRACKS.find((t) => t.id === state.trackId);
+      if (byId) return byId;
+    }
+    return DJ_TRACKS[state.trackIndex] ?? DJ_TRACKS[0] ?? null;
+  }
+
+  getPlaybackProgress(): { elapsedMs: number; durationMs: number; ratio: number } {
+    const state = this.activeDjState;
+    const track = this.getActiveTrack();
+    if (!state || !track) {
+      return { elapsedMs: 0, durationMs: 1, ratio: 0 };
+    }
+    const elapsedRaw = this.deriveElapsedMs(state);
+    if (track.source === 'audio' && this.audioEl && Number.isFinite(this.audioEl.duration) && this.audioEl.duration > 0) {
+      const durationMs = this.audioEl.duration * 1000;
+      const elapsedMs = (this.audioEl.currentTime || 0) * 1000;
+      return { elapsedMs, durationMs, ratio: Math.max(0, Math.min(1, elapsedMs / durationMs)) };
+    }
+    const durationMs = Math.max(1000, track.durationMs);
+    const elapsedMs = elapsedRaw % durationMs;
+    return { elapsedMs, durationMs, ratio: Math.max(0, Math.min(1, elapsedMs / durationMs)) };
+  }
+
   private deriveElapsedMs(state: DjState): number {
     if (!state.isPlaying || state.startedAtServerTime === null) {
       return Math.max(0, state.pausedPositionMs);
@@ -203,22 +260,35 @@ export class AudioEngine {
   }
 
   private applyDjPlayback(): void {
+    const gen = ++this.playbackGeneration;
     const state = this.activeDjState;
     this.stopAllMusic();
+    this.setAudioError(null);
+
     if (!state || !state.isPlaying) {
       this.setAutoplayBlocked(false);
       return;
     }
 
-    const track = DJ_TRACKS[state.trackIndex] ?? DJ_TRACKS[0];
+    const track = this.getActiveTrack();
+    if (!track) return;
     const elapsedMs = this.deriveElapsedMs(state);
 
-    if (track.source === 'audio') {
-      const el = this.ensureAudioElement();
-      if (!el) return;
-      this.applyVolumeGains();
+    if (track.source === 'audio' && track.url) {
+      const el = this.ensureAudioElement(track.url);
+      if (!el) {
+        this.setAudioError(`Audio unavailable for "${track.title}".`);
+        return;
+      }
+
+      const handleLoadError = () => {
+        if (gen !== this.playbackGeneration) return;
+        this.setAudioError(`Could not load "${track.title}". Try Next track.`);
+        this.setAutoplayBlocked(false);
+      };
 
       const seekAndPlay = () => {
+        if (gen !== this.playbackGeneration) return;
         if (Number.isFinite(el.duration) && el.duration > 0) {
           const targetSec = (elapsedMs / 1000) % el.duration;
           if (Math.abs(el.currentTime - targetSec) > 0.6) {
@@ -230,19 +300,40 @@ export class AudioEngine {
           }
         }
         el.play()
-          .then(() => this.setAutoplayBlocked(false))
-          .catch(() => this.setAutoplayBlocked(true));
+          .then(() => {
+            if (gen !== this.playbackGeneration) {
+              try {
+                el.pause();
+              } catch {
+                // ignore
+              }
+              return;
+            }
+            this.setAudioError(null);
+            this.setAutoplayBlocked(false);
+          })
+          .catch((err: unknown) => {
+            if (gen !== this.playbackGeneration) return;
+            const errName =
+              typeof err === 'object' && err && 'name' in err ? String((err as { name: unknown }).name) : '';
+            if (errName === 'NotAllowedError') {
+              this.setAutoplayBlocked(true);
+            } else {
+              this.setAudioError(`Could not play "${track.title}". Try Next track.`);
+            }
+          });
       };
 
+      el.onerror = handleLoadError;
       if (el.readyState >= 1) {
         seekAndPlay();
       } else {
         el.addEventListener('loadedmetadata', seekAndPlay, { once: true });
-        el.load();
       }
       return;
     }
 
+    const pattern = track.synthPattern ?? 0;
     const ctx = this.ensureContext();
     if (!ctx) return;
     if (ctx.state === 'suspended') {
@@ -250,22 +341,24 @@ export class AudioEngine {
       void ctx
         .resume()
         .then(() => {
+          if (gen !== this.playbackGeneration) return;
           this.setAutoplayBlocked(false);
           if (this.activeDjState?.isPlaying) {
-            this.startSynthLoop(track.index, track.bpm, elapsedMs);
+            this.startSynthLoop(pattern, track.bpm, elapsedMs);
           }
         })
         .catch(() => {
+          if (gen !== this.playbackGeneration) return;
           this.setAutoplayBlocked(true);
         });
       return;
     }
 
     this.setAutoplayBlocked(false);
-    this.startSynthLoop(track.index, track.bpm, elapsedMs);
+    this.startSynthLoop(pattern, track.bpm, elapsedMs);
   }
 
-  private startSynthLoop(trackIndex: number, bpm: number, elapsedMs: number): void {
+  private startSynthLoop(pattern: 0 | 1 | 2, bpm: number, elapsedMs: number): void {
     if (this.synthTimer !== null) {
       clearInterval(this.synthTimer);
       this.synthTimer = null;
@@ -275,7 +368,7 @@ export class AudioEngine {
 
     const tickStep = () => {
       if (!this.ctx || !this.musicGain || this.ctx.state !== 'running') return;
-      this.triggerSynthStep(trackIndex, this.synthStep);
+      this.triggerSynthStep(pattern, this.synthStep);
       this.synthStep = (this.synthStep + 1) % 16;
     };
 
@@ -339,11 +432,11 @@ export class AudioEngine {
     src.stop(now + durationSec + 0.02);
   }
 
-  private triggerSynthStep(trackIndex: number, step: number): void {
+  private triggerSynthStep(pattern: 0 | 1 | 2, step: number): void {
     const out = this.musicGain;
     if (!out) return;
 
-    if (trackIndex === 0) {
+    if (pattern === 0) {
       // Sunset Groove — warm funky bass & bright synth stabs
       const bass = [130.81, 0, 130.81, 146.83, 164.81, 0, 146.83, 0, 174.61, 0, 174.61, 164.81, 146.83, 0, 110, 0];
       const lead = [523.25, 0, 659.25, 0, 587.33, 659.25, 0, 523.25, 698.46, 0, 659.25, 0, 587.33, 0, 493.88, 0];
@@ -351,7 +444,7 @@ export class AudioEngine {
       if (lead[step] > 0) this.playNote(lead[step], 0.16, 'square', 0.09, out);
       if (step % 4 === 0) this.playNote(125, 0.14, 'sine', 0.48, out, 46);
       if (step % 4 === 2) this.playNoiseBurst(0.08, 1900, 0.18, out);
-    } else if (trackIndex === 1) {
+    } else if (pattern === 1) {
       // Pixel Confetti — bouncy chiptune birthday melody
       const arp = [261.63, 329.63, 392.0, 523.25, 293.66, 369.99, 440.0, 587.33, 329.63, 392.0, 493.88, 659.25, 261.63, 329.63, 392.0, 523.25];
       const melody = [523.25, 523.25, 587.33, 0, 523.25, 0, 698.46, 0, 659.25, 659.25, 587.33, 0, 523.25, 0, 392.0, 0];
@@ -388,8 +481,8 @@ export class AudioEngine {
 
     switch (kind) {
       case 'pop':
-        this.playNoiseBurst(0.09, 1400, 0.55, out);
-        this.playNote(280, 0.08, 'sine', 0.35, out, 90);
+        this.playNoiseBurst(0.09, 1450, 0.58, out);
+        this.playNote(310, 0.08, 'sine', 0.36, out, 85);
         break;
       case 'key':
         this.playNote(587.33, 0.16, 'triangle', 0.42, out);
@@ -416,11 +509,15 @@ export class AudioEngine {
         this.playNote(220, 0.16, 'sawtooth', 0.2, out, 120);
         break;
       case 'throw':
-        this.playNote(320, 0.11, 'sine', 0.28, out, 520);
+        // Snappy snowball-style whoosh + soft release pop
+        this.playNoiseBurst(0.08, 2200, 0.18, out);
+        this.playNote(290, 0.1, 'sine', 0.28, out, 590);
         break;
       case 'hit':
-        this.playNoiseBurst(0.14, 1200, 0.42, out);
-        this.playNote(180, 0.14, 'triangle', 0.36, out, 80);
+        // Crisp frosting splat + punchy low thump
+        this.playNoiseBurst(0.16, 1150, 0.48, out);
+        this.playNote(220, 0.15, 'triangle', 0.42, out, 68);
+        setTimeout(() => this.playNoiseBurst(0.09, 2600, 0.2, out), 35);
         break;
       case 'gift_send':
         this.playNote(440, 0.12, 'sine', 0.28, out);
@@ -440,10 +537,13 @@ export class AudioEngine {
   }
 
   dispose(): void {
+    this.playbackGeneration += 1;
     this.stopAllMusic();
     if (this.audioEl) {
+      this.audioEl.onerror = null;
       this.audioEl.src = '';
       this.audioEl = null;
+      this.currentAudioUrl = null;
     }
     if (this.ctx) {
       void this.ctx.close().catch(() => {});

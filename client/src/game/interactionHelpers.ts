@@ -15,6 +15,7 @@ import type { WorldPromptOverlay } from './Renderer.ts';
 
 export interface InteractionEligibility {
   nearDj: boolean;
+  nearTv: boolean;
   nearestBalloon: BalloonPublic | null;
   nearCake: boolean;
   canUnlockCake: boolean;
@@ -41,6 +42,7 @@ export function computeInteractionEligibility(
 ): InteractionEligibility {
   const empty: InteractionEligibility = {
     nearDj: false,
+    nearTv: false,
     nearestBalloon: null,
     nearCake: false,
     canUnlockCake: false,
@@ -76,6 +78,7 @@ export function computeInteractionEligibility(
   const hasKey = hasGoldenKey(local.inventory);
   const hasSlice = getHeldSliceId(local.inventory) !== null;
   const nearDj = isNearZone(pos, 'dj_corner');
+  const nearTv = isNearZone(pos, 'tv_area');
   const nearestBalloon = findNearestUnpoppedBalloon(pos, snapshot.balloons.items, INTERACTION_RANGE_BALLOON);
   const nearCake = isNearZone(pos, 'cake_area');
   const nearGiftCorner = isNearZone(pos, 'gift_corner');
@@ -121,6 +124,8 @@ export function computeInteractionEligibility(
     desktopPrompt = { position: nearestBalloon.position, keyLabel: 'E', actionLabel: 'Pop Balloon' };
   } else if (nearDj) {
     desktopPrompt = { position: PARTY_ZONES.dj_corner.center, keyLabel: 'E', actionLabel: 'DJ Booth' };
+  } else if (nearTv) {
+    desktopPrompt = { position: PARTY_ZONES.tv_area.center, keyLabel: 'E', actionLabel: 'TV Controls' };
   } else if (canSendGift) {
     desktopPrompt = { position: PARTY_ZONES.gift_corner.center, keyLabel: 'E', actionLabel: 'Send Gift' };
   } else if (isBb && nearGiftCorner && unopenedGiftCount > 0) {
@@ -129,6 +134,7 @@ export function computeInteractionEligibility(
 
   return {
     nearDj,
+    nearTv,
     nearestBalloon,
     nearCake,
     canUnlockCake,

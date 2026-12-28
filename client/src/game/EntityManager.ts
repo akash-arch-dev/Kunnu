@@ -2,6 +2,7 @@ import {
   EFFECT_CAKE_FED,
   EFFECT_CAKE_HIT,
   EFFECT_CAKE_SMEARED,
+  EFFECT_CAKE_STUNNED,
   PLAYER_COLLIDER_RADIUS,
   getHeldSliceId,
   hasGoldenKey,
@@ -36,6 +37,7 @@ export interface RenderableEntity {
   isCakeHit: boolean;
   isCakeSmeared: boolean;
   isCakeFed: boolean;
+  isStunned: boolean;
 }
 
 interface SnapshotSample {
@@ -166,7 +168,9 @@ export class EntityManager {
     let reconciledPos: Vec2 = { x: snap.position.x, y: snap.position.y };
     let reconciledFacing = snap.facing;
 
-    if (!this.roomPaused && snap.connectionStatus === 'connected') {
+    const serverStunned = snap.statusEffects.some((e) => e.effectType === EFFECT_CAKE_STUNNED);
+
+    if (!this.roomPaused && snap.connectionStatus === 'connected' && !serverStunned) {
       for (let i = 0; i < this.pendingInputs.length; i++) {
         const input = this.pendingInputs[i];
         const step = this.collisionSystem.step(
@@ -244,6 +248,11 @@ export class EntityManager {
 
     const entity = this.entities.get(this.localPlayerId);
     if (!entity || entity.connectionStatus !== 'connected') {
+      return null;
+    }
+
+    const isStunned = entity.statusEffects.some((e) => e.effectType === EFFECT_CAKE_STUNNED);
+    if (isStunned) {
       return null;
     }
 
@@ -378,6 +387,7 @@ export class EntityManager {
         isCakeHit: entity.statusEffects.some((e) => e.effectType === EFFECT_CAKE_HIT),
         isCakeSmeared: entity.statusEffects.some((e) => e.effectType === EFFECT_CAKE_SMEARED),
         isCakeFed: entity.statusEffects.some((e) => e.effectType === EFFECT_CAKE_FED),
+        isStunned: entity.statusEffects.some((e) => e.effectType === EFFECT_CAKE_STUNNED),
       });
     }
     return list;

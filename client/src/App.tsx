@@ -11,6 +11,7 @@ import {
   type PartyEmote,
   type PlayerRole,
   type RoomSnapshot,
+  type TvAction,
 } from '@shared/index.ts';
 import {
   GameHeader,
@@ -25,6 +26,7 @@ import {
   GiftComposeModal,
   GiftInboxModal,
   GiftRevealModal,
+  TvModal,
 } from './components/PartyModals.tsx';
 import type { AudioSettings } from './game/AudioEngine.ts';
 import { GameController } from './game/GameController.ts';
@@ -97,10 +99,11 @@ export function App() {
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() => detectTouchOrMobile());
   const [playersDrawerOpen, setPlayersDrawerOpen] = useState(false);
 
-  const [activeModal, setActiveModal] = useState<'none' | 'dj' | 'gift_compose' | 'gift_inbox'>('none');
+  const [activeModal, setActiveModal] = useState<'none' | 'dj' | 'tv' | 'gift_compose' | 'gift_inbox'>('none');
   const [revealedGift, setRevealedGift] = useState<GiftOpenedEvent | null>(null);
   const [bannerToast, setBannerToast] = useState<BannerToast | null>(null);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>({
     musicVolume: 0.65,
     sfxVolume: 0.75,
@@ -145,11 +148,13 @@ export function App() {
       },
       onRttUpdate: (rtt) => setRttMs(rtt),
       onOpenDjModal: () => setActiveModal('dj'),
+      onOpenTvModal: () => setActiveModal('tv'),
       onOpenGiftComposeModal: () => setActiveModal('gift_compose'),
       onOpenGiftInboxModal: () => setActiveModal('gift_inbox'),
       onGiftRevealed: (event) => setRevealedGift(event),
       onBannerToast: (toast) => showToast(toast),
       onAutoplayBlockedChange: (blocked) => setAutoplayBlocked(blocked),
+      onAudioErrorChange: (error) => setAudioError(error),
       onAudioSettingsChange: (settings) => setAudioSettings(settings),
     });
 
@@ -265,8 +270,12 @@ export function App() {
     void controllerRef.current?.throwCakeBall(aimX, aimY);
   }, []);
 
-  const handleDjControl = useCallback((action: DjAction) => {
-    void controllerRef.current?.controlDj(action);
+  const handleDjControl = useCallback((action: DjAction, trackId?: string) => {
+    void controllerRef.current?.controlDj(action, trackId);
+  }, []);
+
+  const handleTvControl = useCallback((action: TvAction, imageId?: string) => {
+    void controllerRef.current?.controlTv(action, imageId);
   }, []);
 
   const handleSendEmote = useCallback((emote: PartyEmote) => {
@@ -429,6 +438,7 @@ export function App() {
               onThrowCake={handleThrowCake}
               onPopBalloon={() => void controllerRef.current?.popNearestBalloon()}
               onOpenDj={() => setActiveModal('dj')}
+              onOpenTv={() => setActiveModal('tv')}
               onOpenGift={() => setActiveModal(isBirthdayBoy ? 'gift_inbox' : 'gift_compose')}
               onUnlockCake={() => void controllerRef.current?.unlockCake()}
               onCutCake={() => void controllerRef.current?.cutCake()}
@@ -512,9 +522,26 @@ export function App() {
           audioSettings={audioSettings}
           djProximityPercent={controllerRef.current?.getDjProximityPercent() ?? 100}
           autoplayBlocked={autoplayBlocked}
+          audioError={audioError}
+          getPlaybackProgress={() =>
+            controllerRef.current?.getDjPlaybackProgress() ?? {
+              elapsedMs: snapshot.dj.pausedPositionMs,
+              durationMs: 15_000,
+              ratio: 0,
+            }
+          }
           onControl={handleDjControl}
           onUpdateAudioSettings={handleUpdateAudioSettings}
           onUnlockAudio={() => controllerRef.current?.unlockAudio()}
+          onClose={() => setActiveModal('none')}
+        />
+      )}
+
+      {isInGame && activeModal === 'tv' && (
+        <TvModal
+          tvState={snapshot.tv}
+          nearTv={eligibility.nearTv}
+          onControl={handleTvControl}
           onClose={() => setActiveModal('none')}
         />
       )}

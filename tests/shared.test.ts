@@ -128,11 +128,20 @@ describe('Shared schemas and validation', () => {
       players: [playerSnap],
       dj: {
         trackIndex: 0,
+        trackId: 'sunset_groove',
         isPlaying: false,
         startedAtServerTime: null,
         pausedPositionMs: 0,
         revision: 0,
         updatedBy: null,
+      },
+      tv: {
+        isOn: false,
+        currentImageId: null,
+        currentIndex: -1,
+        revision: 0,
+        updatedBy: null,
+        updatedAt: Date.now(),
       },
       balloons: {
         items: balloons,

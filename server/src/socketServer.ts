@@ -21,6 +21,7 @@ import {
   joinRoomPayloadSchema,
   playerInputSchema,
   reconnectRoomPayloadSchema,
+  tvControlPayloadSchema,
   type ClientToServerEvents,
   type RoomActionResult,
   type ServerToClientEvents,
@@ -103,6 +104,9 @@ export function attachGameSocketServer(
     },
     onDjState: (roomCode, state) => {
       io.to(roomCode).emit('dj:state', state);
+    },
+    onTvState: (roomCode, state) => {
+      io.to(roomCode).emit('tv:state', state);
     },
     onBalloonPopped: (roomCode, event) => {
       io.to(roomCode).emit('balloon:popped', event);
@@ -305,7 +309,26 @@ export function attachGameSocketServer(
         });
         return;
       }
-      safeAck(callback, roomManager.controlDj(socket.id, parsed.data.action, parsed.data.eventId));
+      safeAck(
+        callback,
+        roomManager.controlDj(socket.id, parsed.data.action, parsed.data.eventId, parsed.data.trackId),
+      );
+    });
+
+    socket.on('tv:control', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = tvControlPayloadSchema.safeParse(rawPayload);
+      if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid TV control command.' },
+        });
+        return;
+      }
+      safeAck(
+        callback,
+        roomManager.controlTv(socket.id, parsed.data.action, parsed.data.eventId, parsed.data.imageId),
+      );
     });
 
     socket.on('balloon:pop', (rawPayload, callback) => {

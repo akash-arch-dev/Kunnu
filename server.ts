@@ -1,3 +1,4 @@
+import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,6 +86,11 @@ export class ErrorOverlay extends HTMLElement {}
       res.setHeader('Cache-Control', 'no-cache');
       res.type('application/javascript').send(viteClientStub);
     });
+
+    const devMediaDir = path.resolve(__dirname, 'client/public/assets/media');
+    if (fs.existsSync(devMediaDir)) {
+      gameServer.app.use('/assets/media', express.static(devMediaDir, { fallthrough: true }));
+    }
 
     gameServer.app.use(vite.middlewares);
   }
