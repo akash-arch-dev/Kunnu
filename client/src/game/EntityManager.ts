@@ -1,0 +1,388 @@
+import {
+  PLAYER_COLLIDER_RADIUS,
+  resolvePlayerCollisions,
+  type AnimationState,
+  type ConnectionStatus,
+  type FacingDirection,
+  type PlayerInput,
+  type PlayerRole,
+  type PlayerSnapshot,
+  type RoomSnapshot,
+  type Vec2,
+} from '@shared/index.ts';
+import type { CollisionSystem } from './CollisionSystem.ts';
+import { SpriteAnimator } from './SpriteAnimator.ts';
+
+export interface RenderableEntity {
+  id: string;
+  name: string;
+  role: PlayerRole;
+  color: string;
+  position: Vec2;
+  facing: FacingDirection;
+  animationState: AnimationState;
+  connectionStatus: ConnectionStatus;
+  frameIndex: number;
+  isLocal: boolean;
+}
+
+interface SnapshotSample {
+  serverTime: number;
+  receivedAt: number;
+  position: Vec2;
+  facing: FacingDirection;
+  animationState: AnimationState;
+}
+
+interface ManagedEntity {
+  id: string;
+  name: string;
+  role: PlayerRole;
+  color: string;
+  position: Vec2;
+  velocity: Vec2;
+  facing: FacingDirection;
+  animationState: AnimationState;
+  connectionStatus: ConnectionStatus;
+  animator: SpriteAnimator;
+  isLocal: boolean;
+  /** Smoothing offset used to gently absorb tiny reconciliation corrections. */
+  renderOffset: Vec2;
+  /** Interpolation ring buffer for remote players. */
+  history: SnapshotSample[];
+}
+
+const INTERPOLATION_DELAY_MS = 95;
+const MAX_HISTORY_SAMPLES = 24;
+const MAX_PENDING_INPUTS = 120;
+
+/**
+ * Manages player entities with:
+ * - Immediate local prediction
+ * - Authoritative server reconciliation (replay unacknowledged inputs)
+ * - Smooth interpolation for remote players
+ */
+export class EntityManager {
+  private readonly entities = new Map<string, ManagedEntity>();
+  private readonly pendingInputs: PlayerInput[] = [];
+  private localPlayerId: string | null = null;
+  private nextInputSeq = 1;
+  private roomPaused = false;
+  private readonly collisionSystem: CollisionSystem;
+
+  constructor(collisionSystem: CollisionSystem) {
+    this.collisionSystem = collisionSystem;
+  }
+
+  setLocalPlayerId(playerId: string | null): void {
+    this.localPlayerId = playerId;
+    this.pendingInputs.length = 0;
+  }
+
+  clear(): void {
+    this.entities.clear();
+    this.pendingInputs.length = 0;
+    this.localPlayerId = null;
+    this.roomPaused = false;
+  }
+
+  getRoomPaused(): boolean {
+    return this.roomPaused;
+  }
+
+  applySnapshot(snapshot: RoomSnapshot, nowMs: number = performance.now()): void {
+    this.roomPaused = snapshot.phase !== 'active';
+    const seenIds = new Set<string>();
+
+    for (const snap of snapshot.players) {
+      seenIds.add(snap.id);
+      const isLocal = snap.id === this.localPlayerId;
+      let entity = this.entities.get(snap.id);
+
+      if (!entity) {
+        entity = {
+          id: snap.id,
+          name: snap.name,
+          role: snap.role,
+          color: snap.color,
+          position: { x: snap.position.x, y: snap.position.y },
+          velocity: { x: snap.velocity.x, y: snap.velocity.y },
+          facing: snap.facing,
+          animationState: snap.animationState,
+          connectionStatus: snap.connectionStatus,
+          animator: new SpriteAnimator(),
+          isLocal,
+          renderOffset: { x: 0, y: 0 },
+          history: [],
+        };
+        this.entities.set(snap.id, entity);
+      }
+
+      entity.name = snap.name;
+      entity.role = snap.role;
+      entity.color = snap.color;
+      entity.connectionStatus = snap.connectionStatus;
+      entity.isLocal = isLocal;
+
+      if (isLocal) {
+        this.reconcileLocalEntity(entity, snap);
+      } else {
+        this.pushRemoteSample(entity, snap, snapshot.serverTime, nowMs);
+      }
+    }
+
+    // Remove entities no longer present in the room snapshot.
+    for (const id of this.entities.keys()) {
+      if (!seenIds.has(id)) {
+        this.entities.delete(id);
+      }
+    }
+  }
+
+  private reconcileLocalEntity(entity: ManagedEntity, snap: PlayerSnapshot): void {
+    const prevRenderX = entity.position.x + entity.renderOffset.x;
+    const prevRenderY = entity.position.y + entity.renderOffset.y;
+
+    // Discard acknowledged inputs.
+    while (
+      this.pendingInputs.length > 0 &&
+      this.pendingInputs[0].seq <= snap.lastProcessedInputSeq
+    ) {
+      this.pendingInputs.shift();
+    }
+
+    // Start from authoritative server state.
+    let reconciledPos: Vec2 = { x: snap.position.x, y: snap.position.y };
+    let reconciledFacing = snap.facing;
+
+    // Replay unacknowledged inputs only while room simulation is active.
+    if (!this.roomPaused && snap.connectionStatus === 'connected') {
+      for (let i = 0; i < this.pendingInputs.length; i++) {
+        const input = this.pendingInputs[i];
+        const step = this.collisionSystem.step(
+          reconciledPos,
+          reconciledFacing,
+          input.moveX,
+          input.moveY,
+          input.dt,
+        );
+        reconciledPos = step.position;
+        reconciledFacing = step.facing;
+      }
+    } else {
+      this.pendingInputs.length = 0;
+    }
+
+    const errX = prevRenderX - reconciledPos.x;
+    const errY = prevRenderY - reconciledPos.y;
+    const errDist = Math.hypot(errX, errY);
+
+    entity.position = reconciledPos;
+    if (this.roomPaused) {
+      entity.velocity = { x: 0, y: 0 };
+      entity.animationState = 'idle';
+      entity.facing = snap.facing;
+    } else if (this.pendingInputs.length === 0) {
+      entity.velocity = { x: snap.velocity.x, y: snap.velocity.y };
+      entity.animationState = snap.animationState;
+      entity.facing = snap.facing;
+    }
+
+    // Snap immediately on large teleports; smooth gently on tiny rounding drift.
+    if (errDist > 0.25 && errDist < 96) {
+      entity.renderOffset = { x: errX, y: errY };
+    } else {
+      entity.renderOffset = { x: 0, y: 0 };
+    }
+  }
+
+  private pushRemoteSample(
+    entity: ManagedEntity,
+    snap: PlayerSnapshot,
+    serverTime: number,
+    receivedAt: number,
+  ): void {
+    const last = entity.history[entity.history.length - 1];
+    if (last && last.serverTime >= serverTime && Math.hypot(last.position.x - snap.position.x, last.position.y - snap.position.y) < 0.05) {
+      last.facing = snap.facing;
+      last.animationState = snap.animationState;
+      return;
+    }
+
+    entity.history.push({
+      serverTime,
+      receivedAt,
+      position: { x: snap.position.x, y: snap.position.y },
+      facing: snap.facing,
+      animationState: snap.animationState,
+    });
+
+    if (entity.history.length > MAX_HISTORY_SAMPLES) {
+      entity.history.shift();
+    }
+
+    entity.velocity = { x: snap.velocity.x, y: snap.velocity.y };
+  }
+
+  /**
+   * Predicts one fixed-step movement update for the local player and
+   * returns the PlayerInput packet to send to the authoritative server.
+   */
+  predictLocalInput(moveVec: Vec2, dtSeconds: number): PlayerInput | null {
+    if (!this.localPlayerId || this.roomPaused) {
+      return null;
+    }
+
+    const entity = this.entities.get(this.localPlayerId);
+    if (!entity || entity.connectionStatus !== 'connected') {
+      return null;
+    }
+
+    const isMoving = Math.hypot(moveVec.x, moveVec.y) > 0.01;
+    const wasMoving = Math.hypot(entity.velocity.x, entity.velocity.y) > 0.01;
+
+    // Emit when moving or once when transitioning from moving -> stopped.
+    if (!isMoving && !wasMoving) {
+      return null;
+    }
+
+    const input: PlayerInput = {
+      seq: this.nextInputSeq++,
+      moveX: moveVec.x,
+      moveY: moveVec.y,
+      dt: dtSeconds,
+      timestamp: Date.now(),
+    };
+
+    const result = this.collisionSystem.step(
+      entity.position,
+      entity.facing,
+      input.moveX,
+      input.moveY,
+      input.dt,
+    );
+
+    entity.position = result.position;
+    entity.velocity = result.velocity;
+    entity.facing = result.facing;
+    entity.animationState = result.isMoving ? 'walk' : 'idle';
+
+    // Light local collision push-back against visible remote players.
+    const bodies = Array.from(this.entities.values()).filter(
+      (item) => item.connectionStatus === 'connected',
+    );
+    if (bodies.length > 1) {
+      resolvePlayerCollisions(bodies, PLAYER_COLLIDER_RADIUS);
+    }
+
+    this.pendingInputs.push(input);
+    if (this.pendingInputs.length > MAX_PENDING_INPUTS) {
+      this.pendingInputs.shift();
+    }
+
+    return input;
+  }
+
+  update(dtMs: number, nowMs: number = performance.now()): void {
+    const renderTime = nowMs - INTERPOLATION_DELAY_MS;
+    const offsetDecay = Math.exp(-dtMs * 0.018);
+
+    for (const entity of this.entities.values()) {
+      if (entity.isLocal) {
+        entity.renderOffset.x *= offsetDecay;
+        entity.renderOffset.y *= offsetDecay;
+        if (Math.abs(entity.renderOffset.x) < 0.05) entity.renderOffset.x = 0;
+        if (Math.abs(entity.renderOffset.y) < 0.05) entity.renderOffset.y = 0;
+      } else if (entity.history.length > 0) {
+        this.interpolateRemote(entity, renderTime);
+      }
+
+      entity.animator.setState(entity.animationState, entity.facing);
+      entity.animator.update(dtMs);
+    }
+  }
+
+  private interpolateRemote(entity: ManagedEntity, renderTime: number): void {
+    const samples = entity.history;
+    if (samples.length === 1) {
+      const only = samples[0];
+      entity.position.x = only.position.x;
+      entity.position.y = only.position.y;
+      entity.facing = only.facing;
+      entity.animationState = only.animationState;
+      return;
+    }
+
+    // Find bracketing samples around renderTime (measured on client clock).
+    let older = samples[0];
+    let newer = samples[samples.length - 1];
+
+    if (renderTime <= samples[0].receivedAt) {
+      entity.position.x = samples[0].position.x;
+      entity.position.y = samples[0].position.y;
+      entity.facing = samples[0].facing;
+      entity.animationState = samples[0].animationState;
+      return;
+    }
+
+    if (renderTime >= newer.receivedAt) {
+      entity.position.x = newer.position.x;
+      entity.position.y = newer.position.y;
+      entity.facing = newer.facing;
+      entity.animationState = newer.animationState;
+      return;
+    }
+
+    for (let i = 0; i < samples.length - 1; i++) {
+      if (samples[i].receivedAt <= renderTime && samples[i + 1].receivedAt >= renderTime) {
+        older = samples[i];
+        newer = samples[i + 1];
+        break;
+      }
+    }
+
+    const span = newer.receivedAt - older.receivedAt;
+    const t = span > 0 ? Math.max(0, Math.min(1, (renderTime - older.receivedAt) / span)) : 1;
+
+    entity.position.x = older.position.x + (newer.position.x - older.position.x) * t;
+    entity.position.y = older.position.y + (newer.position.y - older.position.y) * t;
+    entity.facing = newer.facing;
+    entity.animationState = newer.animationState;
+  }
+
+  getRenderableEntities(): RenderableEntity[] {
+    const list: RenderableEntity[] = [];
+    for (const entity of this.entities.values()) {
+      list.push({
+        id: entity.id,
+        name: entity.name,
+        role: entity.role,
+        color: entity.color,
+        position: {
+          x: entity.position.x + (entity.isLocal ? entity.renderOffset.x : 0),
+          y: entity.position.y + (entity.isLocal ? entity.renderOffset.y : 0),
+        },
+        facing: entity.facing,
+        animationState: entity.animationState,
+        connectionStatus: entity.connectionStatus,
+        frameIndex: entity.animator.getFrameIndex(),
+        isLocal: entity.isLocal,
+      });
+    }
+    return list;
+  }
+
+  getLocalPosition(): Vec2 | null {
+    if (!this.localPlayerId) {
+      return null;
+    }
+    const entity = this.entities.get(this.localPlayerId);
+    if (!entity) {
+      return null;
+    }
+    return {
+      x: entity.position.x + entity.renderOffset.x,
+      y: entity.position.y + entity.renderOffset.y,
+    };
+  }
+}
