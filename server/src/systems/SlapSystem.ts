@@ -98,6 +98,11 @@ export class SlapSystem {
     this.rng = options.rng ?? Math.random;
   }
 
+  private isBaseSlapClip(clip: MemeMediaItem): boolean {
+    const lower = `${clip.id} ${clip.filename}`.toLowerCase();
+    return lower.includes('hard_slap') || lower.includes('hard-slap');
+  }
+
   pickRandomSoundId(): string | null {
     if (this.clips.length === 0) {
       return null;
@@ -106,10 +111,14 @@ export class SlapSystem {
       this.lastSoundId = this.clips[0].id;
       return this.clips[0].id;
     }
-    const pool = this.lastSoundId
-      ? this.clips.filter((clip) => clip.id !== this.lastSoundId)
-      : this.clips;
-    const candidates = pool.length > 0 ? pool : this.clips;
+    // Prefer funny meme clips other than the base hard-slap so both play cleanly together.
+    const nonBase = this.clips.filter((clip) => !this.isBaseSlapClip(clip));
+    const basePool = nonBase.length > 0 ? nonBase : this.clips;
+    const pool =
+      this.lastSoundId && basePool.length > 1
+        ? basePool.filter((clip) => clip.id !== this.lastSoundId)
+        : basePool;
+    const candidates = pool.length > 0 ? pool : basePool;
     const index = Math.min(candidates.length - 1, Math.max(0, Math.floor(this.rng() * candidates.length)));
     const chosen = candidates[index];
     this.lastSoundId = chosen.id;

@@ -86,6 +86,11 @@ export class AudioEngine {
   private bandLevels: Partial<Record<BandInstrument, number>> = {};
   private bandGeneration = 0;
   private bandStopTimer: ReturnType<typeof setTimeout> | null = null;
+  private bandSynthTimer: ReturnType<typeof setInterval> | null = null;
+  private bandSynthGain: GainNode | null = null;
+  private bandSynthStep = 0;
+  private bandSynthStartedAt = 0;
+  private bandSynthLevels: Partial<Record<BandInstrument, number>> = {};
   private lastCelebrationId: string | null = null;
   private bandPlaying = false;
   private spatialGain = 1;
@@ -145,10 +150,9 @@ export class AudioEngine {
   }
 
   playMemeSound(soundId: string | null | undefined): boolean {
-    if (!soundId) return false;
     if (this.settings.muted || this.settings.memeMuted) return false;
     this.memePlayer.updateSettings(this.settings.memeVolume, this.settings.memeMuted);
-    return this.memePlayer.play(soundId);
+    return this.memePlayer.playSlapWithMeme(soundId);
   }
 
   playBandCelebration(
@@ -214,7 +218,227 @@ export class AudioEngine {
     }
 
     // Fallback path: single full-band arrangement or legacy top-level track.
-    return this.startBandArrangement(myGen, trackId, startedAtServerTime, durationMs);
+    const startedFile = this.startBandArrangement(myGen, trackId, startedAtServerTime, durationMs);
+    if (!startedFile) {
+      // Built-in live guitar-led birthday parade loop so rabbits & guitar always sound joyful!
+      this.startFallbackBandLoop(myGen, startedAtServerTime, durationMs);
+    }
+    return true;
+  }
+
+  private startFallbackBandLoop(gen: number, startedAtServerTime: number, durationMs: number): void {
+    if (this.bandGeneration !== gen) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+
+    const master = ctx.createGain();
+    const targetVol = this.settings.muted
+      ? 0
+      : Math.max(0, Math.min(1, this.settings.musicVolume * 0.72));
+    master.gain.setValueAtTime(targetVol, ctx.currentTime);
+    master.connect(ctx.destination);
+    this.bandSynthGain = master;
+    this.bandPlaying = true;
+    this.applyVolumeGains();
+
+    this.bandSynthStep = 0;
+    this.bandSynthStartedAt = startedAtServerTime;
+    const stepMs = 240; // ~125 BPM upbeat eighth-note birthday parade feel!
+
+    // Cheerful major-key guitar progression: C -> G -> Am -> F
+    const guitarChords: number[][] = [
+      [130.81, 164.81, 196.0, 261.63, 329.63, 392.0], // C
+      [196.0, 246.94, 293.66, 392.0, 493.88], // G
+      [110.0, 164.81, 220.0, 261.63, 329.63], // Am
+      [174.61, 220.0, 261.63, 349.23, 440.0], // F
+    ];
+    // Joyful upbeat trumpet/sax parade motif
+    const melody: number[] = [
+      523.25, 0, 523.25, 587.33, 523.25, 0, 698.46, 0,
+      659.25, 0, 0, 0, 523.25, 0, 587.33, 0,
+      523.25, 0, 783.99, 0, 698.46, 0, 659.25, 0,
+      587.33, 0, 659.25, 0, 523.25, 0, 0, 0,
+    ];
+
+    const triggerStep = () => {
+      if (this.bandGeneration !== gen || !this.bandSynthGain || !this.ctx) {
+        return;
+      }
+      const elapsedMs = Date.now() + this.serverOffsetMs - this.bandSynthStartedAt;
+      if (elapsedMs >= durationMs - 200) {
+        this.stopBandCelebration();
+        return;
+      }
+      if (this.ctx.state !== 'running') return;
+
+      const step = this.bandSynthStep++;
+      const chordIdx = Math.floor(step / 8) % guitarChords.length;
+      const inBar = step % 8;
+      const out = this.bandSynthGain;
+
+      // Reset transient per-instrument visual animation levels
+      const lv: Partial<Record<BandInstrument, number>> = {
+        guitar: 0.25,
+        piano: 0.2,
+        drums: 0.18,
+        trumpet: 0.15,
+        saxophone: 0.15,
+        violin: 0.22,
+        accordion: 0.24,
+        tambourine: 0.2,
+      };
+
+      // Guitar leads right from step 0 with lively acoustic strums!
+      if (inBar === 0 || inBar === 2 || inBar === 3 || inBar === 5 || inBar === 6) {
+        this.strumGuitarNotes(guitarChords[chordIdx], inBar === 0 ? 0.26 : 0.17, out, inBar % 2 === 1);
+        lv.guitar = inBar === 0 ? 0.98 : 0.72;
+      }
+
+      // After the guitarist emerges (~2.2s), full 8-rabbit band joins in!
+      if (elapsedMs >= 2100) {
+        // Kick & snare drum groove
+        if (inBar === 0 || inBar === 4) {
+          this.playNote(135, 0.13, 'sine', 0.42, out, 46);
+          lv.drums = 0.95;
+        } else if (inBar === 2 || inBar === 6) {
+          this.playNoiseBurst(0.08, 1850, 0.22, out);
+          lv.drums = 0.78;
+        }
+
+        // Sparkling tambourine jingles on offbeats
+        if (inBar % 2 === 1) {
+          this.playNoiseBurst(0.045, 6200, 0.11, out);
+          lv.tambourine = 0.92;
+        }
+
+        // Piano & accordion warm chord beds on bar downbeats
+        if (inBar === 0 || inBar === 4) {
+          const ch = guitarChords[chordIdx];
+          this.playNote(ch[1] * 2, 0.32, 'triangle', 0.12, out);
+          this.playNote(ch[2] * 2, 0.32, 'triangle', 0.11, out);
+          lv.piano = 0.85;
+          lv.accordion = 0.78;
+        }
+
+        // Cheerful trumpet/sax/violin melody hook once the band gathers (~4.2s)
+        if (elapsedMs >= 4200) {
+          const note = melody[step % melody.length];
+          if (note > 0) {
+            this.playNote(note, 0.24, 'sawtooth', 0.075, out);
+            this.playNote(note * 0.5, 0.22, 'triangle', 0.11, out);
+            lv.trumpet = 0.92;
+            lv.saxophone = 0.84;
+            lv.violin = 0.76;
+          }
+        }
+      }
+
+      this.bandSynthLevels = lv;
+    };
+
+    // Play immediate lively opening guitar chord right away!
+    triggerStep();
+    this.bandSynthTimer = setInterval(triggerStep, stepMs);
+  }
+
+  private strumGuitarNotes(
+    freqs: readonly number[],
+    volume: number,
+    targetGain: GainNode,
+    upstroke = false,
+  ): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const ordered = upstroke ? [...freqs].reverse() : freqs;
+    const perNoteVol = Math.max(0.03, volume / Math.max(2, ordered.length * 0.72));
+    ordered.forEach((freq, idx) => {
+      const start = ctx.currentTime + idx * 0.014;
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const env = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, start);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(upstroke ? 2400 : 1950, start);
+      filter.frequency.exponentialRampToValueAtTime(480, start + 0.42);
+      env.gain.setValueAtTime(0.0001, start);
+      env.gain.linearRampToValueAtTime(perNoteVol, start + 0.008);
+      env.gain.exponentialRampToValueAtTime(0.0001, start + 0.46);
+      osc.connect(filter);
+      filter.connect(env);
+      env.connect(targetGain);
+      osc.start(start);
+      osc.stop(start + 0.48);
+    });
+  }
+
+  /**
+   * Subtle, musical real-life dance-floor step sound (soft glass click + warm pentatonic tile tone).
+   */
+  playDanceFloorStep(col: number, row: number, isDancing = false): void {
+    if (this.settings.muted || this.settings.sfxVolume <= 0.01) return;
+    const ctx = this.ensureContext();
+    const out = this.sfxGain;
+    if (!ctx || !out || ctx.state !== 'running') return;
+
+    // Bright pentatonic club-floor scale across columns & rows
+    const scale = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25];
+    const octave = row % 2 === 0 ? 1 : 1.5;
+    const freq = scale[Math.abs(col) % scale.length] * octave;
+
+    // Soft glass-panel footstep thud/tap
+    this.playNoiseBurst(0.04, 1550 + col * 140, isDancing ? 0.19 : 0.13, out);
+    this.playNote(118, 0.06, 'sine', isDancing ? 0.22 : 0.15, out, 64);
+
+    // Warm reactive synth chime for the lit tile
+    this.playNote(freq, isDancing ? 0.28 : 0.2, 'triangle', isDancing ? 0.22 : 0.16, out);
+    if (isDancing) {
+      this.playNote(freq * 1.25, 0.26, 'sine', 0.14, out);
+    }
+  }
+
+  /**
+   * Cute bouncy pop-out sound when each rabbit (or Kunu!) emerges from under the cake table.
+   */
+  playBunnyPop(index: number, isKunu = false): void {
+    if (this.settings.muted || this.settings.sfxVolume <= 0.01) return;
+    const ctx = this.ensureContext();
+    const out = this.sfxGain;
+    if (!ctx || !out || ctx.state !== 'running') return;
+
+    const pitch = isKunu ? 520 : 280 + (index % 8) * 38;
+    this.playNote(pitch, 0.12, 'sine', isKunu ? 0.36 : 0.26, out, pitch * 2.1);
+    if (isKunu) {
+      setTimeout(() => this.playNote(880, 0.16, 'triangle', 0.3, out, 1180), 65);
+    } else if (index === 0) {
+      // First guitarist rabbit pops out with a bright welcoming strum!
+      this.strumGuitarNotes([196, 246.94, 293.66, 392, 493.88], 0.32, out);
+    }
+  }
+
+  /**
+   * Punchy realistic party-popper burst (air pop + confetti crackle + sparkle chime).
+   */
+  playPartyPopper(isFinale = false): void {
+    if (this.settings.muted || this.settings.sfxVolume <= 0.01) return;
+    const ctx = this.ensureContext();
+    const out = this.sfxGain;
+    if (!ctx || !out || ctx.state !== 'running') return;
+
+    this.playNoiseBurst(0.11, 2100, isFinale ? 0.56 : 0.44, out);
+    this.playNote(260, 0.09, 'sine', isFinale ? 0.46 : 0.34, out, 78);
+    setTimeout(() => this.playNoiseBurst(0.18, 4800, isFinale ? 0.28 : 0.2, out), 45);
+    if (isFinale) {
+      [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
+        setTimeout(() => this.playNote(freq, 0.34, 'triangle', 0.28, out), idx * 75);
+      });
+    } else {
+      setTimeout(() => this.playNote(783.99, 0.18, 'triangle', 0.22, out, 1046.5), 60);
+    }
   }
 
   private async startBandStemsSynced(
@@ -393,7 +617,7 @@ export class AudioEngine {
 
   getBandInstrumentLevels(): Partial<Record<BandInstrument, number>> {
     if (this.bandStems.length === 0) {
-      return {};
+      return this.bandSynthTimer !== null ? this.bandSynthLevels : {};
     }
     const next: Partial<Record<BandInstrument, number>> = {};
     for (const stem of this.bandStems) {
@@ -415,6 +639,19 @@ export class AudioEngine {
     if (this.bandStopTimer !== null) {
       clearTimeout(this.bandStopTimer);
       this.bandStopTimer = null;
+    }
+    if (this.bandSynthTimer !== null) {
+      clearInterval(this.bandSynthTimer);
+      this.bandSynthTimer = null;
+    }
+    this.bandSynthLevels = {};
+    if (this.bandSynthGain) {
+      try {
+        this.bandSynthGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.bandSynthGain = null;
     }
     for (const stem of this.bandStems) {
       try {
@@ -492,6 +729,12 @@ export class AudioEngine {
         ? 0
         : Math.max(0, Math.min(1, this.settings.musicVolume * 0.92));
       this.bandMasterGain.gain.setTargetAtTime(targetVol, this.ctx.currentTime, 0.05);
+    }
+    if (this.bandSynthGain && this.ctx) {
+      const targetVol = this.settings.muted
+        ? 0
+        : Math.max(0, Math.min(1, this.settings.musicVolume * 0.72));
+      this.bandSynthGain.gain.setTargetAtTime(targetVol, this.ctx.currentTime, 0.05);
     }
   }
 

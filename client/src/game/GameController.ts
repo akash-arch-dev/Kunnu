@@ -1505,6 +1505,15 @@ export class GameController {
             ? this.audio.getBandInstrumentLevels()
             : undefined,
           serverTimeOffsetMs: this.serverOffsetMs,
+          onDanceFloorStep: (col, row, isDancing) => {
+            this.audio.playDanceFloorStep(col, row, isDancing);
+          },
+          onBunnyEmerge: (index, isKunu) => {
+            this.audio.playBunnyPop(index, isKunu);
+          },
+          onParadePopper: (isFinale) => {
+            this.audio.playPartyPopper(isFinale);
+          },
         },
       },
     );

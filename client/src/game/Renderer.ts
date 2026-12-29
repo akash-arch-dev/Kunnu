@@ -99,6 +99,9 @@ export interface DynamicWorldRenderState {
   activeRabbitBand?: RabbitBandCelebrationEvent | null;
   bandInstrumentLevels?: Partial<Record<BandInstrument, number>>;
   serverTimeOffsetMs?: number;
+  onDanceFloorStep?: (col: number, row: number, isDancing: boolean) => void;
+  onBunnyEmerge?: (index: number, isKunu: boolean) => void;
+  onParadePopper?: (isFinale: boolean) => void;
 }
 
 interface Particle {
@@ -204,8 +207,11 @@ export class Renderer {
     strength: number;
   }> = [];
   private readonly playerFloorGlow = new Map<string, { r: number; g: number; b: number; intensity: number }>();
+  private readonly floorPlayerLastSoundMs = new Map<string, number>();
   private lastParadePopperBurstIdx = -1;
   private lastParadeCelebrationId: string | null = null;
+  private readonly emergedBunnySoundSet = new Set<number>();
+  private kunuEmergeSoundPlayed = false;
 
   constructor(world: World, camera: Camera) {
     this.world = world;
@@ -529,6 +535,7 @@ export class Renderer {
       dynamic?.emotes ?? [],
       now,
       this.partyLightsAlpha,
+      dynamic?.onDanceFloorStep,
     );
 
     // Layer 2b: Floor frosting / smashed cake / slice splats beneath players & furniture fronts
@@ -714,6 +721,8 @@ export class Renderer {
         if (this.lastParadeCelebrationId !== dynamic.activeRabbitBand.celebrationId) {
           this.lastParadeCelebrationId = dynamic.activeRabbitBand.celebrationId;
           this.lastParadePopperBurstIdx = -1;
+          this.emergedBunnySoundSet.clear();
+          this.kunuEmergeSoundPlayed = false;
         }
         const cakeTableProp = this.world.definition.furniture.find((item) => item.kind === 'cake_table');
         const tableRect = cakeTableProp
@@ -738,6 +747,10 @@ export class Renderer {
         for (let i = 0; i < rabbits.length; i++) {
           const r = rabbits[i];
           if (r.alpha <= 0.02) continue;
+          if (!this.emergedBunnySoundSet.has(i) && r.alpha > 0.12) {
+            this.emergedBunnySoundSet.add(i);
+            dynamic.onBunnyEmerge?.(i, false);
+          }
           const level = levels?.[r.instrument] ?? -1;
           drawQueue.push({
             sortY: r.sortY,
@@ -755,34 +768,42 @@ export class Renderer {
           dynamic.activeRabbitBand.durationMs,
         );
         if (kunu.alpha > 0.02) {
+          if (!this.kunuEmergeSoundPlayed && kunu.alpha > 0.12) {
+            this.kunuEmergeSoundPlayed = true;
+            dynamic.onBunnyEmerge?.(9, true);
+          }
           drawQueue.push({
             sortY: kunu.sortY,
             draw: (targetCtx) => this.drawKunuRabbit(targetCtx, kunu, elapsedMs, tableRect, postLightmapOverlays),
           });
         }
 
-        // Trigger staggered confetti bursts synchronized with parade popper moments
+        // Trigger staggered confetti bursts + party popper sounds synchronized with parade poppers
         const burstTimes = [600, 6200, 9800, 12800, 14100];
         for (let b = 0; b < burstTimes.length; b++) {
           if (bandElapsed >= burstTimes[b] && b > this.lastParadePopperBurstIdx) {
             this.lastParadePopperBurstIdx = b;
+            const isFinale = b === burstTimes.length - 1;
             const side = b % 2 === 0 ? -1 : 1;
-            const bx = clamp(bandAnchor.x + side * (b === burstTimes.length - 1 ? 0 : 95), 140, this.world.width - 140);
+            const bx = clamp(bandAnchor.x + side * (isFinale ? 0 : 95), 140, this.world.width - 140);
             const by = clamp(bandAnchor.y - 45, 110, this.world.height - 140);
             this.spawnBurst(
               bx,
               by,
               ['#ff5ccf', '#ffe073', '#4ae3d4', '#ff6b6b', '#a8ff99', '#c48ad1'],
-              b === burstTimes.length - 1 ? 34 : 22,
-              b === burstTimes.length - 1 ? 185 : 155,
+              isFinale ? 36 : 24,
+              isFinale ? 190 : 160,
               'square',
             );
+            dynamic.onParadePopper?.(isFinale);
           }
         }
       }
     } else {
       this.lastParadeCelebrationId = null;
       this.lastParadePopperBurstIdx = -1;
+      this.emergedBunnySoundSet.clear();
+      this.kunuEmergeSoundPlayed = false;
     }
 
     // Synchronized couple & group dance floor rings/ribbons underneath characters
@@ -3832,15 +3853,21 @@ export class Renderer {
           ? 0.55 + Math.abs(Math.sin(t * 1.4)) * 0.45
           : 0.2;
 
+    const bouncePhase = Math.sin(t);
+    const bounceAbs = Math.abs(bouncePhase);
     const bounce = rabbit.dancing
-      ? Math.abs(Math.sin(t)) * (rabbit.instrument === 'tambourine' || rabbit.isLeader ? 7.5 : 5) * (0.65 + drive * 0.35)
+      ? bounceAbs * (rabbit.instrument === 'tambourine' || rabbit.isLeader ? 8.5 : 5.8) * (0.68 + drive * 0.36)
       : 0;
+    // Elastic cartoon squash & stretch on every hop/dance beat
+    const squashStretch = rabbit.dancing ? Math.sin(t * 2) * 0.08 * (0.6 + drive * 0.4) : 0;
+    const scaleX = 1 - squashStretch;
+    const scaleY = 1 + squashStretch;
     const sway = rabbit.dancing
-      ? Math.sin(t * (rabbit.instrument === 'saxophone' ? 1.1 : 0.85)) *
-        (rabbit.instrument === 'saxophone' ? 0.2 : 0.12) *
-        (0.7 + drive * 0.3)
+      ? Math.sin(t * (rabbit.instrument === 'saxophone' ? 1.15 : 0.85)) *
+        (rabbit.instrument === 'saxophone' ? 0.22 : 0.13) *
+        (0.72 + drive * 0.32)
       : 0;
-    const earWiggle = Math.sin(t * 2.1) * (rabbit.dancing ? 0.26 * (0.6 + drive * 0.4) : 0.12);
+    const earWiggle = Math.sin(t * 2.1 - 0.5) * (rabbit.dancing ? 0.3 * (0.62 + drive * 0.42) : 0.14);
     const rx = rabbit.x;
     const ry = rabbit.y - Math.round(bounce);
 
@@ -3855,77 +3882,106 @@ export class Renderer {
       ctx.clip();
     }
 
-    // Soft ground shadow
-    ctx.fillStyle = 'rgba(24, 12, 6, 0.34)';
+    // Soft ground shadow anchored underneath hopping feet
+    ctx.fillStyle = 'rgba(24, 12, 6, 0.38)';
     ctx.beginPath();
-    ctx.ellipse(rabbit.x, rabbit.y + 3, Math.max(5, 10 - bounce * 0.35), 4, 0, 0, Math.PI * 2);
+    ctx.ellipse(rabbit.x, rabbit.y + 3, Math.max(5.5, 11 - bounce * 0.35), 4.2, 0, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.translate(rx, ry);
     ctx.rotate(sway);
-    if (rabbit.facingLeft) {
-      ctx.scale(-1, 1);
-    }
+    ctx.scale(rabbit.facingLeft ? -scaleX : scaleX, scaleY);
 
-    // Fluffy tail
+    // Fluffy round bobtail with crisp highlight
+    ctx.fillStyle = '#fff5ea';
+    ctx.fillRect(-10, -10, 5, 5);
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(-10, -10, 4, 4);
+    ctx.fillRect(-9, -9, 2, 2);
 
-    // Legs / feet with gentle dance tap
-    const footTap = rabbit.dancing ? Math.round(Math.sin(t * 2) * 1.5) : 0;
-    ctx.fillStyle = '#f0d8c8';
-    ctx.fillRect(-6, -3 + Math.max(0, footTap), 4, 5);
-    ctx.fillRect(2, -3 + Math.max(0, -footTap), 4, 5);
-
-    // Outfit vest / jacket
-    ctx.fillStyle = rabbit.vest;
-    ctx.fillRect(-7, -14, 14, 12);
+    // Legs / feet with gentle dance tap & crisp boots outline
+    const footTap = rabbit.dancing ? Math.round(Math.sin(t * 2) * 1.8) : 0;
     ctx.fillStyle = '#2d1c14';
-    ctx.fillRect(-7, -15, 14, 1);
+    ctx.fillRect(-7, -3 + Math.max(0, footTap), 5, 6);
+    ctx.fillRect(2, -3 + Math.max(0, -footTap), 5, 6);
+    ctx.fillStyle = '#f5dfd0';
+    ctx.fillRect(-6, -3 + Math.max(0, footTap), 3, 4);
+    ctx.fillRect(3, -3 + Math.max(0, -footTap), 3, 4);
+
+    // Outfit vest / jacket with darker shading & collar
+    ctx.fillStyle = '#24150f';
+    ctx.fillRect(-8, -15, 16, 13);
+    ctx.fillStyle = rabbit.vest;
+    ctx.fillRect(-7, -14, 14, 11);
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.fillRect(-6, -13, 5, 4);
     // Vest center accent / buttons
     ctx.fillStyle = rabbit.accent;
     ctx.fillRect(-1, -13, 2, 10);
-    ctx.fillRect(-4, -12, 2, 2);
-    ctx.fillRect(2, -12, 2, 2);
+    ctx.fillRect(-4, -11, 2, 2);
+    ctx.fillRect(2, -11, 2, 2);
 
-    // Round pixel rabbit head
+    // Round shaded pixel rabbit head with soft muzzle highlight
+    ctx.fillStyle = '#3b2419';
+    ctx.fillRect(-9, -27, 18, 14);
     ctx.fillStyle = rabbit.fur;
-    ctx.fillRect(-8, -26, 16, 13);
-    ctx.fillStyle = '#5c3c28';
-    ctx.fillRect(-8, -27, 16, 1);
-    ctx.fillRect(-9, -26, 1, 12);
-    ctx.fillRect(8, -26, 1, 12);
+    ctx.fillRect(-8, -26, 16, 12);
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.fillRect(-6, -25, 6, 3);
+    ctx.fillStyle = 'rgba(130, 85, 65, 0.14)';
+    ctx.fillRect(-8, -16, 16, 2);
 
-    // Bouncing floppy ears
+    // Bouncing floppy ears with secondary lag + crisp inner blush
     ctx.save();
     ctx.translate(-4, -26);
-    ctx.rotate(-0.18 + earWiggle);
+    ctx.rotate(-0.2 + earWiggle);
+    ctx.fillStyle = '#3b2419';
+    ctx.fillRect(-4, -13, 7, 14);
     ctx.fillStyle = rabbit.fur;
-    ctx.fillRect(-3, -12, 5, 13);
-    ctx.fillStyle = '#f4a8b8';
+    ctx.fillRect(-3, -12, 5, 12);
+    ctx.fillStyle = '#f7a6ba';
     ctx.fillRect(-1.5, -9, 2, 8);
     ctx.restore();
 
     ctx.save();
     ctx.translate(4, -26);
-    ctx.rotate(0.18 - earWiggle * 0.85);
+    ctx.rotate(0.2 - earWiggle * 0.85);
+    ctx.fillStyle = '#3b2419';
+    ctx.fillRect(-3, -13, 7, 14);
     ctx.fillStyle = rabbit.fur;
-    ctx.fillRect(-2, -12, 5, 13);
-    ctx.fillStyle = '#f4a8b8';
+    ctx.fillRect(-2, -12, 5, 12);
+    ctx.fillStyle = '#f7a6ba';
     ctx.fillRect(-0.5, -9, 2, 8);
     ctx.restore();
 
-    // Expressive face (blinks occasionally + rosy cheeks + mouth smile)
+    // Expressive face: occasional blinking + joyful ^ ^ eyes on upbeat moments + rosy cheeks!
     const isPuffing = (rabbit.instrument === 'trumpet' || rabbit.instrument === 'saxophone') && rabbit.dancing;
+    const blinkCycle = (elapsedMs * 0.001 + rabbit.phase) % 3.8;
+    const isBlinking = blinkCycle > 3.62;
+    const isJoyfulEyes = rabbit.dancing && (rabbit.stage === 'exit' || drive > 0.88);
     ctx.fillStyle = '#2d1c14';
-    ctx.fillRect(-4, -21, 2, 3);
-    ctx.fillRect(3, -21, 2, 3);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(-4, -21, 1, 1);
-    ctx.fillRect(3, -21, 1, 1);
+    if (isJoyfulEyes) {
+      // Cute happy ^ ^ smiling eyes!
+      ctx.fillRect(-5, -20, 1, 1);
+      ctx.fillRect(-4, -21, 2, 1);
+      ctx.fillRect(-2, -20, 1, 1);
+      ctx.fillRect(2, -20, 1, 1);
+      ctx.fillRect(3, -21, 2, 1);
+      ctx.fillRect(5, -20, 1, 1);
+    } else if (isBlinking) {
+      ctx.fillRect(-5, -20, 4, 1);
+      ctx.fillRect(2, -20, 4, 1);
+    } else {
+      ctx.fillRect(-4, -21, 2, 3);
+      ctx.fillRect(3, -21, 2, 3);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-4, -21, 1, 1);
+      ctx.fillRect(3, -21, 1, 1);
+    }
+    // Cute twitching pink nose & smile
+    const noseTwitch = Math.sin(t * 3.1) > 0.85 ? -1 : 0;
     ctx.fillStyle = '#f28aa3';
-    ctx.fillRect(0, -18, 2, 2);
-    ctx.fillStyle = isPuffing ? 'rgba(242, 110, 145, 0.78)' : 'rgba(242, 138, 163, 0.55)';
+    ctx.fillRect(0, -18 + noseTwitch, 2, 2);
+    ctx.fillStyle = isPuffing ? 'rgba(242, 100, 140, 0.85)' : 'rgba(242, 138, 163, 0.62)';
     ctx.fillRect(-6, -18, isPuffing ? 3 : 2, isPuffing ? 3 : 2);
     ctx.fillRect(4, -18, isPuffing ? 3 : 2, isPuffing ? 3 : 2);
 
@@ -4384,6 +4440,7 @@ export class Renderer {
     emotes: readonly ActiveEmoteBubble[],
     now: number,
     partyAlpha: number,
+    onDanceFloorStep?: (col: number, row: number, isDancing: boolean) => void,
   ): void {
     const { x: fx, y: fy, width: fw, height: fh, cols, rows } = DJ_DANCE_FLOOR;
     const tileW = fw / cols;
@@ -4392,12 +4449,12 @@ export class Renderer {
     const bpm = DJ_TRACKS[dj?.trackIndex ?? 0]?.bpm ?? 120;
     const beatRate = bpm / 60;
     const beatTime = (elapsedMs / 1000) * beatRate;
-    const beatPulse = playing ? Math.pow(Math.abs(Math.sin(beatTime * Math.PI)), 2.4) : 0;
-    const idleBreath = 0.5 + 0.5 * Math.sin(elapsedMs * 0.0018);
+    const beatPulse = playing ? Math.pow(Math.abs(Math.sin(beatTime * Math.PI)), 2.2) : 0;
+    const idleBreath = 0.5 + 0.5 * Math.sin(elapsedMs * 0.0022);
     const patternIndex = Math.floor(beatTime / 8) % 3;
 
     // 1. Decay existing tile pressure smoothly (spring-like tactile release)
-    const decay = Math.min(1, Math.max(0.02, dtMs / 240));
+    const decay = Math.min(1, Math.max(0.02, dtMs / 290));
     for (let i = 0; i < this.floorTilePressure.length; i++) {
       this.floorTilePressure[i] *= 1 - decay;
       if (this.floorTilePressure[i] < 0.004) this.floorTilePressure[i] = 0;
@@ -4447,24 +4504,29 @@ export class Renderer {
         ? 0.5 + 0.5 * Math.abs(Math.sin(elapsedMs * 0.011 + i))
         : 0;
       const moving = entity.animationState === 'walk';
-      const weight = clamp(0.72 + (moving ? 0.16 : 0) + (isDancing ? 0.28 * danceBounce : 0), 0, 1);
+      const weight = clamp(0.84 + (moving ? 0.14 : 0) + (isDancing ? 0.24 * danceBounce : 0), 0, 1);
 
       const prevTile = this.floorPlayerLastTile.get(entity.id);
       if (prevTile !== tileIdx) {
         this.floorPlayerLastTile.set(entity.id, tileIdx);
-        // Stepping onto a tile emits an expanding light ripple wave!
+        // Stepping onto a tile emits an expanding light ripple wave + musical tile tap!
         this.floorRipples.push({
           cx: col + 0.5,
           cy: row + 0.5,
           startedAt: now,
-          durationMs: isDancing ? 680 : 520,
+          durationMs: isDancing ? 720 : 560,
           r: rgb.r,
           g: rgb.g,
           b: rgb.b,
-          strength: isDancing ? 1 : moving ? 0.85 : 0.65,
+          strength: isDancing ? 1.1 : moving ? 0.92 : 0.78,
         });
         if (this.floorRipples.length > 24) {
           this.floorRipples.shift();
+        }
+        const lastStepMs = this.floorPlayerLastSoundMs.get(entity.id) ?? 0;
+        if (onDanceFloorStep && now - lastStepMs >= 135) {
+          this.floorPlayerLastSoundMs.set(entity.id, now);
+          onDanceFloorStep(col, row, isDancing);
         }
       } else if (isDancing && now - (this.floorPlayerLastSparkMs.get(entity.id) ?? 0) > 360) {
         this.floorPlayerLastSparkMs.set(entity.id, now);
@@ -4472,25 +4534,26 @@ export class Renderer {
           cx: col + 0.5,
           cy: row + 0.5,
           startedAt: now,
-          durationMs: 620,
+          durationMs: 650,
           r: rgb.r,
           g: rgb.g,
           b: rgb.b,
-          strength: 0.9,
+          strength: 1.0,
         });
-        this.spawnBurst(px, py - 2, [entity.color || '#ffe073', '#ffffff', '#4ae3d4'], 4, 58, 'square');
+        this.spawnBurst(px, py - 2, [entity.color || '#ffe073', '#ffffff', '#4ae3d4'], 5, 64, 'square');
+        onDanceFloorStep?.(col, row, true);
       }
 
-      // Apply heavy primary depression right under player feet + gentle bleed to neighbor tiles
+      // Apply strong depression right under player feet + luminous bleed into neighbor tiles
       for (let rr = Math.max(0, row - 1); rr <= Math.min(rows - 1, row + 1); rr++) {
         for (let cc = Math.max(0, col - 1); cc <= Math.min(cols - 1, col + 1); cc++) {
           const idx = rr * cols + cc;
           const tileCx = fx + (cc + 0.5) * tileW;
           const tileCy = fy + (rr + 0.5) * tileH;
           const dist = Math.hypot((px - tileCx) / tileW, (py - tileCy) / tileH);
-          if (dist > 1.25) continue;
-          const falloff = dist < 0.55 ? 1 : Math.max(0, 1 - (dist - 0.55) / 0.7);
-          const press = weight * falloff * (idx === tileIdx ? 1 : 0.42);
+          if (dist > 1.3) continue;
+          const falloff = dist < 0.55 ? 1 : Math.max(0, 1 - (dist - 0.55) / 0.75);
+          const press = weight * falloff * (idx === tileIdx ? 1 : 0.48);
           if (press > this.floorTilePressure[idx]) {
             this.floorTilePressure[idx] = press;
             this.floorTileColorR[idx] = rgb.r;
@@ -4506,21 +4569,22 @@ export class Renderer {
       }
 
       // Store upward colored floor light cast onto this player's legs/boots!
-      const glowHue = playing ? (beatTime * 95 + col * 38 + row * 28) % 360 : 280;
-      const underR = Math.min(255, rgb.r * 0.65 + (playing ? 75 : 28));
-      const underG = Math.min(255, rgb.g * 0.65 + (playing ? 65 + Math.sin(glowHue * 0.017) * 28 : 25));
-      const underB = Math.min(255, rgb.b * 0.65 + (playing ? 85 : 42));
+      const glowHue = (beatTime * 95 + col * 38 + row * 28) % 360;
+      const underR = Math.min(255, rgb.r * 0.65 + (playing ? 78 : 48));
+      const underG = Math.min(255, rgb.g * 0.65 + (playing ? 68 + Math.sin(glowHue * 0.017) * 28 : 42));
+      const underB = Math.min(255, rgb.b * 0.65 + (playing ? 88 : 58));
       this.playerFloorGlow.set(entity.id, {
         r: underR,
         g: underG,
         b: underB,
-        intensity: clamp(0.45 + weight * 0.55 + (playing ? beatPulse * 0.35 : 0), 0, 1),
+        intensity: clamp(0.55 + weight * 0.45 + (playing ? beatPulse * 0.3 : 0), 0, 1),
       });
     }
     for (const id of this.floorPlayerLastTile.keys()) {
       if (!activeIds.has(id)) {
         this.floorPlayerLastTile.delete(id);
         this.floorPlayerLastSparkMs.delete(id);
+        this.floorPlayerLastSoundMs.delete(id);
       }
     }
 
@@ -4531,7 +4595,7 @@ export class Renderer {
 
     ctx.fillStyle = '#241f32';
     ctx.fillRect(fx - 6, fy - 6, fw + 12, fh + 12);
-    ctx.fillStyle = '#4f4668';
+    ctx.fillStyle = '#5a5078';
     ctx.fillRect(fx - 5, fy - 5, fw + 10, 2);
     ctx.fillRect(fx - 5, fy - 5, 2, fh + 10);
     ctx.fillStyle = '#141020';
@@ -4539,36 +4603,35 @@ export class Renderer {
     ctx.fillRect(fx + fw + 3, fy - 5, 2, fh + 10);
 
     // Subtle metallic corner truss bolts
-    ctx.fillStyle = '#9aa0b8';
+    ctx.fillStyle = '#adb4cc';
     ctx.fillRect(fx - 4, fy - 4, 2, 2);
     ctx.fillRect(fx + fw + 2, fy - 4, 2, 2);
     ctx.fillRect(fx - 4, fy + fh + 2, 2, 2);
     ctx.fillRect(fx + fw + 2, fy + fh + 2, 2, 2);
 
     // Dark recessed substrate between LED panels
-    ctx.fillStyle = '#0e0b16';
+    ctx.fillStyle = '#120d1f';
     ctx.fillRect(fx, fy, fw, fh);
 
-    // Soft outer glow bloom beneath the dance floor when music plays or tiles are stepped on
-    if (playing || partyAlpha > 0.05) {
-      const bloom = ctx.createRadialGradient(
-        fx + fw * 0.5,
-        fy + fh * 0.5,
-        18,
-        fx + fw * 0.5,
-        fy + fh * 0.5,
-        175 + beatPulse * 34,
-      );
-      bloom.addColorStop(0, `rgba(170, 92, 255, ${(0.22 + beatPulse * 0.22) * (playing ? 1 : partyAlpha * 0.5)})`);
-      bloom.addColorStop(0.55, `rgba(64, 224, 214, ${(0.1 + beatPulse * 0.12) * (playing ? 1 : partyAlpha * 0.4)})`);
-      bloom.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = bloom;
-      ctx.beginPath();
-      ctx.ellipse(fx + fw * 0.5, fy + fh * 0.5, 178 + beatPulse * 28, 98 + beatPulse * 14, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    // Always-on vibrant outer floor glow bloom (brighter on beats!)
+    const bloomStrength = playing ? 1 : 0.62 + partyAlpha * 0.25;
+    const bloom = ctx.createRadialGradient(
+      fx + fw * 0.5,
+      fy + fh * 0.5,
+      18,
+      fx + fw * 0.5,
+      fy + fh * 0.5,
+      178 + beatPulse * 34,
+    );
+    bloom.addColorStop(0, `rgba(176, 98, 255, ${((0.2 + beatPulse * 0.22) * bloomStrength).toFixed(3)})`);
+    bloom.addColorStop(0.55, `rgba(64, 228, 218, ${((0.11 + beatPulse * 0.12) * bloomStrength).toFixed(3)})`);
+    bloom.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = bloom;
+    ctx.beginPath();
+    ctx.ellipse(fx + fw * 0.5, fy + fh * 0.5, 180 + beatPulse * 28, 99 + beatPulse * 14, 0, 0, Math.PI * 2);
+    ctx.fill();
 
-    // 4. Individual illuminated glass LED tiles with beat patterns + weight-pressure ripples!
+    // 4. Individual ALWAYS-LIT glass LED tiles whose OPACITY surges up to 1.0 when stepped/pressed!
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const idx = r * cols + c;
@@ -4599,98 +4662,98 @@ export class Renderer {
           }
         }
 
-        // Base music-reactive tile hue & luminance (ONLY reacts to DJ state!)
-        let hue = (c * 24 + r * 30 + (playing ? beatTime * 68 : elapsedMs * 0.008)) % 360;
-        let energy = 0.22 + idleBreath * 0.08;
+        // Always vibrantly colored even when DJ music stops!
+        let hue = (c * 32 + r * 38 + (playing ? beatTime * 68 : elapsedMs * 0.016)) % 360;
+        let energy = 0.42 + idleBreath * 0.14;
         if (playing) {
           if (patternIndex === 0) {
-            // Classic checkerboard disco pulse
             const checker = (c + r + Math.floor(beatTime * 2)) % 2 === 0;
-            energy = checker ? 0.58 + beatPulse * 0.42 : 0.22 + (1 - beatPulse) * 0.26;
+            energy = checker ? 0.62 + beatPulse * 0.36 : 0.34 + (1 - beatPulse) * 0.22;
             hue = checker ? (beatTime * 55 + 310) % 360 : (beatTime * 55 + 175) % 360;
           } else if (patternIndex === 1) {
-            // Center diamond wave
             const d = Math.abs(c - (cols - 1) * 0.5) + Math.abs(r - (rows - 1) * 0.5);
             const wave = 0.5 + 0.5 * Math.sin(beatTime * Math.PI * 2 - d * 1.1);
-            energy = 0.26 + wave * 0.72;
+            energy = 0.38 + wave * 0.6;
             hue = (d * 48 + beatTime * 80) % 360;
           } else {
-            // Diagonal rainbow sweep
             const diag = (c + r) / (cols + rows);
             const wave = 0.5 + 0.5 * Math.sin((diag - beatTime * 0.5) * Math.PI * 4);
-            energy = 0.28 + wave * 0.68;
+            energy = 0.4 + wave * 0.56;
             hue = (diag * 300 + beatTime * 90) % 360;
           }
-        } else if (partyAlpha > 0.05) {
-          energy = 0.26 + idleBreath * 0.14 * partyAlpha;
         }
 
-        const totalLight = Math.min(1, energy + pressure * 0.75 + rippleEnergy * 0.55);
-        const sat = playing ? 88 : 52;
-        const lum = playing ? 26 + totalLight * 36 : 18 + totalLight * 18;
+        // Key opacity behavior requested by user:
+        // Floor is ALWAYS softly lit (~0.48–0.64), and when pressed by a player, OPACITY SURGES to 1.0!
+        const tileOpacity = clamp(
+          (playing ? 0.58 : 0.46) + energy * 0.14 + pressure * 0.58 + rippleEnergy * 0.36,
+          0.44,
+          1,
+        );
+        const totalLight = Math.min(1, energy + pressure * 0.8 + rippleEnergy * 0.55);
+        const sat = playing ? 92 : 84;
+        const lum = (playing ? 34 : 30) + totalLight * 34;
 
         // Physical weight depression offset (pressed tile drops down by 1px with darker top bevel!)
-        const depressed = pressure > 0.22 ? 1 : 0;
+        const depressed = pressure > 0.2 ? 1 : 0;
 
-        // Tile body
-        ctx.fillStyle = `hsl(${Math.round(hue)}, ${sat}%, ${Math.round(lum)}%)`;
+        // Always-lit glowing tile body with pressure-responsive opacity!
+        ctx.fillStyle = `hsla(${Math.round(hue)}, ${sat}%, ${Math.round(lum)}%, ${tileOpacity.toFixed(3)})`;
         ctx.fillRect(tx, ty + depressed, tw, th - depressed);
 
-        // Blend player-weight signature color overlay on stepped/pressed tiles
-        if (pressure > 0.04) {
+        // Strong player-weight color flood + incandescent white core when pressed
+        if (pressure > 0.03) {
           const pR = Math.round(this.floorTileColorR[idx]);
           const pG = Math.round(this.floorTileColorG[idx]);
           const pB = Math.round(this.floorTileColorB[idx]);
-          ctx.fillStyle = `rgba(${pR}, ${pG}, ${pB}, ${Math.min(0.72, pressure * 0.72).toFixed(3)})`;
+          ctx.fillStyle = `rgba(${pR}, ${pG}, ${pB}, ${Math.min(0.92, pressure * 0.92).toFixed(3)})`;
           ctx.fillRect(tx, ty + depressed, tw, th - depressed);
 
-          // Bright white-hot incandescent pressure core directly inside the pressed tile
-          const coreAlpha = Math.min(0.68, pressure * pressure * 0.65);
+          const coreAlpha = Math.min(0.84, pressure * pressure * 0.82);
           ctx.fillStyle = `rgba(255, 255, 255, ${coreAlpha.toFixed(3)})`;
-          ctx.fillRect(tx + 4, ty + depressed + 4, tw - 8, th - depressed - 8);
+          ctx.fillRect(tx + 3, ty + depressed + 3, tw - 6, th - depressed - 6);
         }
 
         // Expanding ripple glow ring overlay
-        if (rippleEnergy > 0.06) {
+        if (rippleEnergy > 0.05) {
           const norm = Math.max(0.01, rippleEnergy);
           const rr = Math.min(255, Math.round(ripR / norm));
           const rg = Math.min(255, Math.round(ripG / norm));
           const rb = Math.min(255, Math.round(ripB / norm));
-          ctx.fillStyle = `rgba(${rr}, ${rg}, ${rb}, ${Math.min(0.62, rippleEnergy * 0.58).toFixed(3)})`;
+          ctx.fillStyle = `rgba(${rr}, ${rg}, ${rb}, ${Math.min(0.75, rippleEnergy * 0.68).toFixed(3)})`;
           ctx.fillRect(tx, ty + depressed, tw, th - depressed);
-          ctx.strokeStyle = `rgba(255, 255, 255, ${Math.min(0.75, rippleEnergy * 0.65).toFixed(3)})`;
-          ctx.lineWidth = 1;
+          ctx.strokeStyle = `rgba(255, 255, 255, ${Math.min(0.88, rippleEnergy * 0.78).toFixed(3)})`;
+          ctx.lineWidth = 1.2;
           ctx.strokeRect(tx + 0.5, ty + depressed + 0.5, tw - 1, th - depressed - 1);
         }
 
         // Inner pixel glass bevel & diagonal sheen
         if (depressed) {
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
           ctx.fillRect(tx, ty, tw, 2);
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-          ctx.fillRect(tx + 1, ty + th - 2, tw - 2, 1);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+          ctx.fillRect(tx + 1, ty + th - 2, tw - 2, 1.5);
         } else {
-          ctx.fillStyle = `rgba(255, 255, 255, ${(0.12 + totalLight * 0.24).toFixed(3)})`;
+          ctx.fillStyle = `rgba(255, 255, 255, ${(0.22 + totalLight * 0.28).toFixed(3)})`;
           ctx.fillRect(tx, ty, tw, 2);
           ctx.fillRect(tx, ty, 2, th);
         }
 
-        // Glossy diagonal glass reflection corner
-        ctx.fillStyle = `rgba(255, 255, 255, ${(0.1 + totalLight * 0.16).toFixed(3)})`;
+        ctx.fillStyle = `rgba(255, 255, 255, ${(0.18 + totalLight * 0.2).toFixed(3)})`;
         ctx.fillRect(tx + 3, ty + depressed + 3, 5, 2);
         ctx.fillRect(tx + 3, ty + depressed + 5, 2, 3);
       }
     }
 
-    // 5. Perimeter chasing RGB LED bulbs embedded in the chrome frame
+    // 5. Perimeter chasing RGB LED bulbs embedded in the chrome frame (always gently lit!)
     const bulbSpacing = 16;
-    const bulbStep = Math.floor(playing ? beatTime * 6 : elapsedMs * 0.002);
+    const bulbStep = Math.floor(playing ? beatTime * 6 : elapsedMs * 0.003);
     const drawBulb = (bx: number, by: number, bIdx: number) => {
-      const active = playing ? (bIdx + bulbStep) % 3 === 0 : (bIdx + bulbStep) % 6 === 0;
-      const bHue = (bIdx * 28 + (playing ? beatTime * 110 : 200)) % 360;
+      const active = playing ? (bIdx + bulbStep) % 2 === 0 : (bIdx + bulbStep) % 3 === 0;
+      const bHue = (bIdx * 28 + (playing ? beatTime * 110 : elapsedMs * 0.03)) % 360;
       ctx.fillStyle = active
-        ? `hsl(${Math.round(bHue)}, 95%, ${playing ? 76 : 52}%)`
-        : 'rgba(65, 58, 86, 0.85)';
+        ? `hsl(${Math.round(bHue)}, 95%, ${playing ? 78 : 66}%)`
+        : 'rgba(110, 96, 145, 0.7)';
       ctx.fillRect(Math.round(bx) - 1, Math.round(by) - 1, 3, 3);
     };
     let bIdx = 0;
@@ -4938,10 +5001,11 @@ export class Renderer {
     postLightmapOverlays?: Array<(targetCtx: CanvasRenderingContext2D) => void>,
   ): void {
     const t = elapsedMs * 0.011;
-    const earWiggle = Math.sin(t * 1.9) * 0.28;
-    const tailWag = Math.round(Math.sin(t * 2.6) * 1.5);
-    const stretchY = kunu.standingUp ? 1.14 : 1;
-    const stretchX = kunu.standingUp ? 0.92 : 1;
+    const earWiggle = Math.sin(t * 1.9 - 0.45) * 0.32;
+    const tailWag = Math.round(Math.sin(t * 2.8) * 1.8);
+    const squash = Math.sin(t * 2.2) * 0.07 * kunu.excitedBounce;
+    const stretchY = (kunu.standingUp ? 1.15 : 1) + squash;
+    const stretchX = (kunu.standingUp ? 0.91 : 1) - squash;
 
     ctx.save();
     ctx.globalAlpha = kunu.alpha;
@@ -4953,78 +5017,99 @@ export class Renderer {
     }
 
     // Grounded shadow anchored at sortY
-    ctx.fillStyle = 'rgba(24, 10, 6, 0.34)';
+    ctx.fillStyle = 'rgba(24, 10, 6, 0.38)';
     ctx.beginPath();
-    ctx.ellipse(kunu.x, kunu.sortY + 3, 9, 3.8, 0, 0, Math.PI * 2);
+    ctx.ellipse(kunu.x, kunu.sortY + 3, 9.5, 4, 0, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.translate(kunu.x, kunu.y);
     ctx.scale(kunu.facingLeft ? -stretchX : stretchX, stretchY);
 
-    // Cute cream wagging bobtail
+    // Cute fluffy cream wagging bobtail with dark outline
+    ctx.fillStyle = '#5c1414';
+    ctx.fillRect(-11, -11 + tailWag, 6, 6);
     ctx.fillStyle = '#ffe9db';
-    ctx.fillRect(-10, -10 + tailWag, 5, 5);
+    ctx.fillRect(-10, -10 + tailWag, 4, 4);
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(-9, -9 + tailWag, 2, 2);
 
-    // Tiny paws
-    ctx.fillStyle = '#a82222';
-    ctx.fillRect(-5, -3, 4, 4);
-    ctx.fillRect(2, -3, 4, 4);
+    // Tiny shaded paws
+    ctx.fillStyle = '#4a0f0f';
+    ctx.fillRect(-6, -3, 5, 5);
+    ctx.fillRect(2, -3, 5, 5);
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(-5, -3, 3, 3);
+    ctx.fillRect(3, -3, 3, 3);
 
-    // Signature vibrant crimson-red fur body + soft cream chest patch
-    ctx.fillStyle = '#d63838';
-    ctx.fillRect(-7, -13, 14, 11);
+    // Signature vibrant crimson-red fur body with dark crisp outline + cream chest patch
+    ctx.fillStyle = '#5c1414';
+    ctx.fillRect(-8, -14, 16, 12);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(-7, -13, 14, 10);
     ctx.fillStyle = '#ff6b6b';
     ctx.fillRect(-6, -12, 5, 4);
-    ctx.fillStyle = '#ffe9db';
+    ctx.fillStyle = '#fff0e6';
     ctx.fillRect(-3, -10, 6, 6);
 
-    // Golden pet collar + tiny heart bell tag!
+    // Gleaming golden pet collar + swinging heart bell tag!
+    const bellSwing = Math.round(Math.sin(t * 2.5) * 1);
     ctx.fillStyle = '#f2c14e';
     ctx.fillRect(-6, -14, 12, 2);
-    ctx.fillStyle = '#ff66a3';
-    ctx.fillRect(1, -12, 3, 3);
+    ctx.fillStyle = '#ffea99';
+    ctx.fillRect(-3, -14, 6, 1);
+    ctx.fillStyle = '#ff5c9e';
+    ctx.fillRect(1 + bellSwing, -12, 3, 3);
 
-    // Cute rounded crimson head
-    ctx.fillStyle = '#d63838';
-    ctx.fillRect(-8, -25, 16, 12);
+    // Cute rounded shaded crimson head
     ctx.fillStyle = '#5c1414';
-    ctx.fillRect(-8, -26, 16, 1);
-    ctx.fillRect(-9, -25, 1, 11);
-    ctx.fillRect(8, -25, 1, 11);
-    ctx.fillStyle = '#ff6b6b';
+    ctx.fillRect(-9, -26, 18, 13);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(-8, -25, 16, 11);
+    ctx.fillStyle = '#ff7575';
     ctx.fillRect(-6, -24, 6, 2);
 
-    // Expressive tall floppy crimson ears with soft blush inner ear
+    // Expressive tall floppy crimson ears with outline & soft blush inner ear
     ctx.save();
     ctx.translate(-4, -25);
-    ctx.rotate(-0.2 + earWiggle);
-    ctx.fillStyle = '#d63838';
-    ctx.fillRect(-3, -13, 5, 14);
+    ctx.rotate(-0.22 + earWiggle);
+    ctx.fillStyle = '#5c1414';
+    ctx.fillRect(-4, -14, 7, 15);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(-3, -13, 5, 13);
     ctx.fillStyle = '#ffb5c2';
     ctx.fillRect(-1.5, -10, 2, 9);
     ctx.restore();
 
     ctx.save();
     ctx.translate(4, -25);
-    ctx.rotate(0.2 - earWiggle * 0.9);
-    ctx.fillStyle = '#d63838';
-    ctx.fillRect(-2, -13, 5, 14);
+    ctx.rotate(0.22 - earWiggle * 0.9);
+    ctx.fillStyle = '#5c1414';
+    ctx.fillRect(-3, -14, 7, 15);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(-2, -13, 5, 13);
     ctx.fillStyle = '#ffb5c2';
     ctx.fillRect(-0.5, -10, 2, 9);
     ctx.restore();
 
-    // Sparkling dark eyes, rosy cheeks & tiny pink nose
+    // Joyful ^ ^ eyes when standing up / jumping excitedly, otherwise sparkling dark eyes!
     ctx.fillStyle = '#240f0f';
-    ctx.fillRect(-4, -20, 2, 3);
-    ctx.fillRect(3, -20, 2, 3);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(-4, -20, 1, 1);
-    ctx.fillRect(3, -20, 1, 1);
+    if (kunu.standingUp) {
+      ctx.fillRect(-5, -19, 1, 1);
+      ctx.fillRect(-4, -20, 2, 1);
+      ctx.fillRect(-2, -19, 1, 1);
+      ctx.fillRect(2, -19, 1, 1);
+      ctx.fillRect(3, -20, 2, 1);
+      ctx.fillRect(5, -19, 1, 1);
+    } else {
+      ctx.fillRect(-4, -20, 2, 3);
+      ctx.fillRect(3, -20, 2, 3);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-4, -20, 1, 1);
+      ctx.fillRect(3, -20, 1, 1);
+    }
     ctx.fillStyle = '#ffb3c6';
     ctx.fillRect(0, -17, 2, 2);
-    ctx.fillStyle = 'rgba(255, 180, 200, 0.72)';
+    ctx.fillStyle = 'rgba(255, 180, 200, 0.78)';
     ctx.fillRect(-6, -17, 2, 2);
     ctx.fillRect(4, -17, 2, 2);
 
@@ -5151,8 +5236,11 @@ export class Renderer {
     this.tvImageCache.clear();
     this.floorPlayerLastTile.clear();
     this.floorPlayerLastSparkMs.clear();
+    this.floorPlayerLastSoundMs.clear();
     this.floorRipples.length = 0;
     this.playerFloorGlow.clear();
+    this.emergedBunnySoundSet.clear();
+    this.kunuEmergeSoundPlayed = false;
     this.assets.clear();
   }
 }
