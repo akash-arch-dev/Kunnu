@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  BIRTHDAY_BAND_MEDIA_ITEMS,
   BIRTHDAY_BOY_COLOR,
   CAKE_KNOCKBACK_DAMPING,
   COOLDOWN_BALLOON_POP_MS,
@@ -26,6 +27,7 @@ import {
   PLAYER_COLLIDER_RADIUS,
   PLAYER_INVENTORY_MAX_SLOTS,
   PLAYER_MOVE_SPEED,
+  RABBIT_BAND_DURATION_MS,
   RECONNECT_GRACE_MS,
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
@@ -62,29 +64,24 @@ import {
   type GameEvent,
   type GiftOpenedEvent,
   type GiftSummary,
-  type InfestedCakeFxEvent,
-  type InfestedCakeLobbySnapshot,
-  type InfestedCakeMatchSnapshot,
   type LightingMode,
   type LobbyStatus,
-  type MemeAudioEvent,
   type PartyEmote,
   type PartyFinaleEvent,
   type Player,
   type PlayerInput,
   type PlayerRole,
   type PlayerSnapshot,
+  type RabbitBandCelebrationEvent,
   type Room,
   type RoomActionResult,
   type RoomSnapshot,
   type SessionJoinedData,
-  type SurvivorAbility,
-  type TeasingEmote,
+  type SlapEvent,
   type TvAction,
   type TvState,
   type Vec2,
 } from '@shared/index.ts';
-import { InfestedCakeMatch } from './minigames/index.ts';
 import {
   AmbianceSystem,
   BalloonSystem,
@@ -93,6 +90,7 @@ import {
   GiftSystem,
   InteractionSystem,
   ProjectileSystem,
+  SlapSystem,
   TvSystem,
 } from './systems/index.ts';
 
@@ -131,7 +129,8 @@ interface ManagedRoom extends Room {
   cake: CakeSystem;
   projectiles: ProjectileSystem;
   gifts: GiftSystem;
-  infestedCake: InfestedCakeMatch;
+  slap: SlapSystem;
+  activeRabbitBand: RabbitBandCelebrationEvent | null;
   finaleTriggeredAt: number | null;
 }
 
@@ -166,14 +165,8 @@ export interface RoomManagerOptions {
   onEmote?: (roomCode: string, event: EmoteBroadcastEvent) => void;
   onEmoteCancelled?: (roomCode: string, event: { roomCode: string; playerId: string; timestamp: number }) => void;
   onFinale?: (roomCode: string, event: PartyFinaleEvent) => void;
-  onMiniGameLobby?: (roomCode: string, lobby: InfestedCakeLobbySnapshot | null) => void;
-  onMiniGameSnapshot?: (
-    roomCode: string,
-    snapshot: InfestedCakeMatchSnapshot | null,
-    participantIds: string[],
-  ) => void;
-  onMiniGameMemeAudio?: (roomCode: string, event: MemeAudioEvent, participantIds: string[]) => void;
-  onMiniGameFx?: (roomCode: string, event: InfestedCakeFxEvent, participantIds: string[]) => void;
+  onPlayerSlapped?: (roomCode: string, event: SlapEvent) => void;
+  onRabbitBand?: (roomCode: string, event: RabbitBandCelebrationEvent) => void;
   forcedKeyBalloonIndex?: number;
   now?: () => number;
 }
@@ -232,6 +225,11 @@ export function toRoomSnapshot(room: ManagedRoom, serverTime: number): RoomSnaps
     projectiles: room.projectiles.getSnapshots(serverTime),
     floorSplats: room.projectiles.getFloorSplats(serverTime),
     finaleTriggeredAt: room.finaleTriggeredAt,
+    activeRabbitBand:
+      room.activeRabbitBand &&
+      serverTime < room.activeRabbitBand.startedAtServerTime + room.activeRabbitBand.durationMs
+        ? room.activeRabbitBand
+        : null,
   };
 }
 
@@ -467,37 +465,8 @@ export class RoomManager {
       cake: new CakeSystem(),
       projectiles: new ProjectileSystem(),
       gifts: new GiftSystem(),
-      infestedCake: new InfestedCakeMatch({
-        now: this.now,
-        onLobbyChange: (lobby) => {
-          this.options.onMiniGameLobby?.(code, lobby);
-        },
-        onSnapshot: (snapshot, participantIds) => {
-          this.options.onMiniGameSnapshot?.(code, snapshot, participantIds);
-        },
-        onMemeAudio: (event, participantIds) => {
-          this.options.onMiniGameMemeAudio?.(code, event, participantIds);
-        },
-        onFx: (event, participantIds) => {
-          this.options.onMiniGameFx?.(code, event, participantIds);
-        },
-        onRestorePlayers: (restorations) => {
-          const targetRoom = this.rooms.get(code);
-          if (!targetRoom) return;
-          for (const { playerId, saved } of restorations) {
-            const p = targetRoom.players.get(playerId);
-            if (!p) continue;
-            p.position = { ...saved.position };
-            p.facing = saved.facing;
-            p.seatId = saved.seatId;
-            p.isSitting = Boolean(saved.seatId);
-            p.velocity = { x: 0, y: 0 };
-            p.animationState = 'idle';
-          }
-          targetRoom.dirty = true;
-          this.pushImmediateSnapshot(targetRoom, this.now());
-        },
-      }),
+      slap: new SlapSystem(),
+      activeRabbitBand: null,
       finaleTriggeredAt: null,
     };
 
@@ -704,7 +673,6 @@ export class RoomManager {
     player.velocity = { x: 0, y: 0 };
     player.animationState = 'idle';
     room.balloons.deliverPendingKeyIfEligible(player);
-    room.infestedCake.handleReconnect(player.id);
 
     this.socketToPlayer.set(socketId, { roomCode: room.code, playerId: player.id });
     this.playerToSocket.set(player.id, socketId);
@@ -775,7 +743,6 @@ export class RoomManager {
     if (inputState) {
       inputState.queue.length = 0;
     }
-    room.infestedCake.handleDisconnect(player.id);
 
     room.dirty = true;
 
@@ -826,7 +793,7 @@ export class RoomManager {
     player.seatId = null;
     player.isSitting = false;
     room.cake.releaseSliceHeldBy(playerId);
-    room.infestedCake.handlePermanentLeave(playerId);
+    room.slap.clearPlayer(playerId);
     room.interaction.clearPlayer(playerId);
     room.players.delete(playerId);
     room.inputQueues.delete(playerId);
@@ -888,7 +855,7 @@ export class RoomManager {
       player.isSitting = false;
     }
     room.cake.releaseSliceHeldBy(binding.playerId);
-    room.infestedCake.handlePermanentLeave(binding.playerId);
+    room.slap.clearPlayer(binding.playerId);
     room.interaction.clearPlayer(binding.playerId);
     room.players.delete(binding.playerId);
     room.inputQueues.delete(binding.playerId);
@@ -935,7 +902,8 @@ export class RoomManager {
       room.disconnectTimers.clear();
       room.interaction.clear();
       room.projectiles.clear();
-      room.infestedCake.clearToIdle();
+      room.slap.clear();
+      room.activeRabbitBand = null;
       this.rooms.delete(roomCode);
       return true;
     }
@@ -1349,6 +1317,27 @@ export class RoomManager {
       playerName: player.name,
       timestamp: now,
     });
+
+    // Trigger synchronized Rabbit Dance-Band celebration strictly once per successful BB cake cut.
+    const bandTrack =
+      BIRTHDAY_BAND_MEDIA_ITEMS.length > 0 ? BIRTHDAY_BAND_MEDIA_ITEMS[0] : null;
+    const celebration: RabbitBandCelebrationEvent = {
+      roomCode: room.code,
+      celebrationId: `rb_${crypto.randomBytes(6).toString('hex')}`,
+      cutById: player.id,
+      cutByName: player.name,
+      center: {
+        x: Math.round(player.position.x * 100) / 100,
+        y: Math.round(player.position.y * 100) / 100,
+      },
+      trackId: bandTrack ? bandTrack.id : null,
+      startedAtServerTime: now,
+      durationMs: RABBIT_BAND_DURATION_MS,
+      timestamp: now,
+    };
+    room.activeRabbitBand = celebration;
+    this.options.onRabbitBand?.(room.code, celebration);
+
     this.maybeTriggerFinale(room, now, 'The birthday cake is cut and gifts are open!');
     this.pushImmediateSnapshot(room, now);
     return { ok: true, data: event };
@@ -1922,10 +1911,6 @@ export class RoomManager {
     inputState.lastAcceptedSeq = input.seq;
     inputState.lastTimestamp = this.now();
 
-    if (room.infestedCake.isPlayerInArena(player.id)) {
-      return room.infestedCake.enqueueInput(player.id, input);
-    }
-
     if (inputState.queue.length >= INPUT_BUFFER_MAX_PER_TICK * 2) {
       inputState.queue.shift();
     }
@@ -1978,11 +1963,6 @@ export class RoomManager {
           player.velocity = { x: 0, y: 0 };
           player.knockbackVelocity = { x: 0, y: 0 };
           player.animationState = 'idle';
-          continue;
-        }
-
-        // Players inside the Infested Cake arena are simulated separately.
-        if (room.infestedCake.isPlayerInArena(player.id)) {
           continue;
         }
 
@@ -2178,11 +2158,17 @@ export class RoomManager {
         }
       }
 
+      if (
+        room.activeRabbitBand &&
+        now >= room.activeRabbitBand.startedAtServerTime + room.activeRabbitBand.durationMs
+      ) {
+        room.activeRabbitBand = null;
+        anyChanged = true;
+      }
+
       if (anyChanged) {
         room.dirty = true;
       }
-
-      room.infestedCake.tick(clampedDt, room.players);
     }
   }
 
@@ -2222,108 +2208,33 @@ export class RoomManager {
     return this.rooms.size;
   }
 
-  // === MINI-GAME: INFESTED CAKE ===
+  // === MULTIPLAYER SLAP ===
 
-  getSocketIdsForPlayers(playerIds: readonly string[]): string[] {
-    const out: string[] = [];
-    for (const id of playerIds) {
-      const sid = this.playerToSocket.get(id);
-      if (sid) out.push(sid);
+  slapPlayer(
+    socketId: string,
+    targetPlayerId?: string,
+    eventId?: string,
+  ): RoomActionResult<SlapEvent> {
+    const ctx = this.resolveActiveActor(socketId);
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(eventId)) {
+      return {
+        ok: false,
+        error: { code: 'ALREADY_DONE', message: 'Duplicate slap request ignored.' },
+      };
     }
-    return out;
-  }
 
-  getMiniGameLobby(roomCode: string): InfestedCakeLobbySnapshot | null {
-    return this.rooms.get(roomCode.trim().toUpperCase())?.infestedCake.getLobbySnapshot() ?? null;
-  }
+    const res = room.slap.performSlap(room.code, player, room.players, targetPlayerId, now);
+    if (!res.ok) return res;
 
-  getMiniGameSnapshot(roomCode: string): InfestedCakeMatchSnapshot | null {
-    return this.rooms.get(roomCode.trim().toUpperCase())?.infestedCake.getMatchSnapshot() ?? null;
-  }
-
-  openMiniGameLobby(socketId: string): RoomActionResult<InfestedCakeLobbySnapshot> {
-    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
-    if (!ctx.ok) return ctx;
-    return ctx.room.infestedCake.openLobby(ctx.player);
-  }
-
-  joinMiniGameLobby(socketId: string): RoomActionResult<InfestedCakeLobbySnapshot> {
-    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
-    if (!ctx.ok) return ctx;
-    return ctx.room.infestedCake.joinLobby(ctx.player);
-  }
-
-  leaveMiniGameLobby(socketId: string): RoomActionResult<InfestedCakeLobbySnapshot | null> {
-    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
-    if (!ctx.ok) return ctx;
-    return ctx.room.infestedCake.leaveLobby(ctx.player.id);
-  }
-
-  selectMiniGameAbility(
-    socketId: string,
-    ability: SurvivorAbility,
-  ): RoomActionResult<InfestedCakeLobbySnapshot> {
-    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
-    if (!ctx.ok) return ctx;
-    return ctx.room.infestedCake.selectAbility(ctx.player.id, ability);
-  }
-
-  startMiniGame(socketId: string): RoomActionResult<InfestedCakeMatchSnapshot> {
-    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
-    if (!ctx.ok) return ctx;
-    return ctx.room.infestedCake.startMatch(ctx.player.id, ctx.room.players);
-  }
-
-  cancelMiniGameLobby(socketId: string): RoomActionResult<{ cancelled: boolean }> {
-    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
-    if (!ctx.ok) return ctx;
-    return ctx.room.infestedCake.cancelLobby(ctx.player.id);
-  }
-
-  miniGameThrow(socketId: string, aimX?: number, aimY?: number): RoomActionResult<{ thrown: boolean }> {
-    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
-    if (!ctx.ok) return ctx;
-    return ctx.room.infestedCake.performThrow(ctx.player.id, aimX, aimY);
-  }
-
-  miniGameInteract(socketId: string): RoomActionResult<{ action: string }> {
-    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
-    if (!ctx.ok) return ctx;
-    return ctx.room.infestedCake.performInteract(ctx.player.id);
-  }
-
-  miniGameRevive(
-    socketId: string,
-    active: boolean,
-    targetId?: string,
-  ): RoomActionResult<{ reviving: boolean }> {
-    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
-    if (!ctx.ok) return ctx;
-    return ctx.room.infestedCake.setReviveHold(ctx.player.id, active, targetId);
-  }
-
-  miniGameAbility(socketId: string): RoomActionResult<{ used: boolean }> {
-    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
-    if (!ctx.ok) return ctx;
-    return ctx.room.infestedCake.useAbility(ctx.player.id);
-  }
-
-  miniGameEmote(socketId: string, emote: TeasingEmote): RoomActionResult<{ emote: TeasingEmote }> {
-    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
-    if (!ctx.ok) return ctx;
-    return ctx.room.infestedCake.sendEmote(ctx.player.id, emote);
-  }
-
-  miniGamePlayAgain(socketId: string): RoomActionResult<InfestedCakeLobbySnapshot> {
-    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
-    if (!ctx.ok) return ctx;
-    return ctx.room.infestedCake.playAgain(ctx.player.id, ctx.room.players);
-  }
-
-  miniGameReturnToParty(socketId: string): RoomActionResult<{ returned: boolean }> {
-    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
-    if (!ctx.ok) return ctx;
-    return ctx.room.infestedCake.returnToParty(ctx.player.id);
+    room.interaction.recordEventId(eventId);
+    room.dirty = true;
+    this.options.onPlayerSlapped?.(room.code, res.data);
+    this.pushImmediateSnapshot(room, now);
+    return res;
   }
 
   destroy(): void {
@@ -2334,7 +2245,8 @@ export class RoomManager {
       room.disconnectTimers.clear();
       room.interaction.clear();
       room.projectiles.clear();
-      room.infestedCake.clearToIdle();
+      room.slap.clear();
+      room.activeRabbitBand = null;
     }
     this.rooms.clear();
     this.socketToPlayer.clear();

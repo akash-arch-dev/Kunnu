@@ -22,12 +22,9 @@ function isTextInputFocused(target: EventTarget | null): boolean {
 export interface InputActionCallbacks {
   onInteract?: () => void;
   onThrowCake?: () => void;
+  onSlap?: () => void;
   onToggleLights?: () => void;
   onToggleCandles?: () => void;
-  onOpenMiniGames?: () => void;
-  onAbility?: () => void;
-  onHideInteract?: () => void;
-  onReviveChange?: (holding: boolean) => void;
   onEmote?: (emote: PartyEmote) => void;
   onFirstGesture?: () => void;
 }
@@ -67,18 +64,9 @@ export class InputManager {
       } else if (event.code === 'KeyC') {
         event.preventDefault();
         this.callbacks.onToggleCandles?.();
-      } else if (event.code === 'KeyG') {
+      } else if (event.code === 'KeyX') {
         event.preventDefault();
-        this.callbacks.onOpenMiniGames?.();
-      } else if (event.code === 'KeyQ') {
-        event.preventDefault();
-        this.callbacks.onAbility?.();
-      } else if (event.code === 'KeyH') {
-        event.preventDefault();
-        this.callbacks.onHideInteract?.();
-      } else if (event.code === 'KeyR') {
-        event.preventDefault();
-        this.callbacks.onReviveChange?.(true);
+        this.callbacks.onSlap?.();
       } else if (event.code === 'Space' || event.code === 'KeyF') {
         event.preventDefault();
         this.callbacks.onThrowCake?.();
@@ -94,8 +82,6 @@ export class InputManager {
   private readonly onKeyUp = (event: KeyboardEvent): void => {
     if (MOVEMENT_KEYS.has(event.code)) {
       this.pressed.delete(event.code);
-    } else if (event.code === 'KeyR') {
-      this.callbacks.onReviveChange?.(false);
     }
   };
 

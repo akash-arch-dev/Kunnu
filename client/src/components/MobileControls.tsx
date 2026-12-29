@@ -1,10 +1,11 @@
-import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
   Armchair,
   CakeSlice,
   Disc3,
   Flame,
   Gift,
+  Hand,
   Heart,
   KeyRound,
   Moon,
@@ -57,6 +58,8 @@ interface MobileControlsProps {
   onFeed: () => void;
   onSmear: () => void;
   onSendEmote: (emote: PartyEmote, groupId?: string) => void;
+  onSlap?: () => void;
+  slapCooldownUntil?: number;
   onCancelDance?: () => void;
   onToggleSeat?: (seatId?: string) => void;
   activeDance?: PartyEmote | null;
@@ -425,12 +428,34 @@ export function MobileControls({
   onFeed,
   onSmear,
   onSendEmote,
+  onSlap,
+  slapCooldownUntil = 0,
   onCancelDance,
   onToggleSeat,
   activeDance,
   joinableDance,
 }: MobileControlsProps) {
   const [emoteOpen, setEmoteOpen] = useState(false);
+  const [cooldownNow, setCooldownNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (slapCooldownUntil <= Date.now()) return;
+    setCooldownNow(Date.now());
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setCooldownNow(now);
+      if (now >= slapCooldownUntil) {
+        window.clearInterval(id);
+      }
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [slapCooldownUntil]);
+
+  const slapRemainingMs = Math.max(0, slapCooldownUntil - cooldownNow);
+  const slapOnCooldown = slapRemainingMs > 0;
+  const slapCooldownLabel = slapOnCooldown
+    ? `${(slapRemainingMs / 1000).toFixed(1)}s`
+    : 'SLAP';
 
   const showGiftButton =
     eligibility.canSendGift ||
@@ -718,9 +743,20 @@ export function MobileControls({
           )}
         </div>
 
-        {/* Bottom primary row: Cancel Dance stacked directly above Emote toggle + CAKE aim joystick */}
+        {/* Bottom primary row: Slap (proximity-only), Cancel Dance stacked directly above Emote toggle + CAKE aim joystick */}
         <div className="pointer-events-none flex items-end gap-2.5">
           <div className="pointer-events-none flex flex-col items-center gap-1.5">
+            {eligibility.slapTarget && onSlap && (
+              <PointerActionButton
+                testId="btn-action-slap"
+                label={slapCooldownLabel}
+                accent="pop"
+                disabled={disabled || slapOnCooldown}
+                icon={<Hand className="h-4 w-4" aria-hidden="true" />}
+                onTrigger={onSlap}
+              />
+            )}
+
             {activeDance && onCancelDance && (
               <PointerActionButton
                 testId="btn-action-cancel-dance"

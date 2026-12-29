@@ -113,33 +113,45 @@ describe('build-time media library discovery', () => {
     expect(afterRemove.dj.map((x: { filename: string }) => x.filename)).toEqual(['track-b.wav']);
   });
 
-  it('discovers meme audio clips safely for both Infested Cake trigger categories', () => {
+  it('discovers slap meme clips and birthday-band tracks safely', () => {
     const root = createTempMediaRoot();
-    const bbDir = path.join(root, 'memes', 'bb-hits-survivor');
-    const survDir = path.join(root, 'memes', 'survivor-hits-bb');
-    fs.mkdirSync(bbDir, { recursive: true });
-    fs.mkdirSync(survDir, { recursive: true });
+    const slapDir = path.join(root, 'memes', 'slap');
+    const bandDir = path.join(root, 'birthday-band');
+    fs.mkdirSync(slapDir, { recursive: true });
+    fs.mkdirSync(bandDir, { recursive: true });
 
-    // Supported formats
-    fs.writeFileSync(path.join(bbDir, 'bonk.wav'), 'fake');
-    fs.writeFileSync(path.join(bbDir, 'angry.mp3'), 'fake');
-    fs.writeFileSync(path.join(survDir, 'gotcha.ogg'), 'fake');
-    // Ignored files
-    fs.writeFileSync(path.join(bbDir, '.gitkeep'), '');
-    fs.writeFileSync(path.join(bbDir, 'notes.txt'), 'nope');
-    fs.writeFileSync(path.join(survDir, 'clip.m4a'), 'unsupported');
+    // Supported slap meme formats
+    fs.writeFileSync(path.join(slapDir, 'slap-bonk.wav'), 'fake');
+    fs.writeFileSync(path.join(slapDir, 'dramatic.mp3'), 'fake');
+    fs.writeFileSync(path.join(slapDir, 'pop.ogg'), 'fake');
+    // Ignored slap files
+    fs.writeFileSync(path.join(slapDir, '.gitkeep'), '');
+    fs.writeFileSync(path.join(slapDir, 'notes.txt'), 'nope');
+    fs.writeFileSync(path.join(slapDir, 'clip.m4a'), 'unsupported');
+
+    // Supported birthday-band formats (.mp3/.wav/.ogg)
+    fs.writeFileSync(path.join(bandDir, 'rabbit-march.mp3'), 'fake');
+    fs.writeFileSync(path.join(bandDir, 'band-fanfare.ogg'), 'fake');
+    fs.writeFileSync(path.join(bandDir, 'cheer.wav'), 'fake');
+    // Ignored band files
+    fs.writeFileSync(path.join(bandDir, '.gitkeep'), '');
+    fs.writeFileSync(path.join(bandDir, 'readme.md'), 'nope');
+    fs.writeFileSync(path.join(bandDir, 'unsupported.m4a'), 'unsupported');
 
     const lib = discoverMediaLibrary(root);
-    expect(lib.memes.bbHitsSurvivor.map((i: { filename: string }) => i.filename)).toEqual([
-      'angry.mp3',
-      'bonk.wav',
+    expect(lib.memes.slap.map((i: { filename: string }) => i.filename)).toEqual([
+      'dramatic.mp3',
+      'pop.ogg',
+      'slap-bonk.wav',
     ]);
-    expect(lib.memes.survivorHitsBb.map((i: { filename: string }) => i.filename)).toEqual([
-      'gotcha.ogg',
+    expect(lib.birthdayBand.map((i: { filename: string }) => i.filename)).toEqual([
+      'band-fanfare.ogg',
+      'cheer.wav',
+      'rabbit-march.mp3',
     ]);
 
     const ts = renderMediaManifestTs(lib);
-    expect(ts).toContain('export const MEME_BB_HITS_SURVIVOR_ITEMS');
-    expect(ts).toContain('export const MEME_SURVIVOR_HITS_BB_ITEMS');
+    expect(ts).toContain('export const MEME_SLAP_ITEMS');
+    expect(ts).toContain('export const BIRTHDAY_BAND_MEDIA_ITEMS');
   });
 });

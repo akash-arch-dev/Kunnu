@@ -66,17 +66,18 @@ export const GIFT_MESSAGE_MAX_LENGTH = 300;
 export const GIFT_MAX_PER_ROOM = 32;
 
 import {
+  BIRTHDAY_BAND_MEDIA_ITEMS,
   DJ_MEDIA_ITEMS,
-  MEME_BB_HITS_SURVIVOR_ITEMS,
-  MEME_SURVIVOR_HITS_BB_ITEMS,
+  MEME_SLAP_ITEMS,
   TV_MEDIA_ITEMS,
+  type BirthdayBandMediaItem,
   type DjMediaItem,
   type MemeMediaItem,
   type TvMediaItem,
 } from './generated/mediaManifest.ts';
 
-export { TV_MEDIA_ITEMS, DJ_MEDIA_ITEMS, MEME_BB_HITS_SURVIVOR_ITEMS, MEME_SURVIVOR_HITS_BB_ITEMS };
-export type { TvMediaItem, DjMediaItem, MemeMediaItem };
+export { TV_MEDIA_ITEMS, DJ_MEDIA_ITEMS, MEME_SLAP_ITEMS, BIRTHDAY_BAND_MEDIA_ITEMS };
+export type { TvMediaItem, DjMediaItem, MemeMediaItem, BirthdayBandMediaItem };
 
 export const INTERACTION_RANGE_DJ = 126;
 export const INTERACTION_RANGE_BALLOON = 88;
@@ -98,6 +99,15 @@ export const COOLDOWN_AMBIANCE_MS = 180;
 export const COOLDOWN_FRIDGE_MS = 180;
 export const COOLDOWN_THROW_MS = 800;
 export const COOLDOWN_EMOTE_MS = 1200;
+
+export const SLAP_RANGE = 76; // World-space proximity radius (~60–80 units)
+export const SLAP_COOLDOWN_MS = 1500; // Per-player independent cooldown
+export const SLAP_MEME_COOLDOWN_MS = 350; // Short non-spam guard for slap meme channel
+export const SLAP_ANIMATION_MS = 460;
+
+export const RABBIT_BAND_DURATION_MS = 14_000; // Full celebration length
+export const RABBIT_BAND_ENTER_MS = 2_400; // Walk/hop in from edge
+export const RABBIT_BAND_EXIT_MS = 2_400; // Coordinated exit off-screen
 
 export const CAKE_BALL_SPEED = 460; // px/sec
 export const CAKE_BALL_RADIUS = 8;

@@ -10,9 +10,9 @@ export interface DiscoveredMediaLibrary {
   tv: MediaLibraryEntry[];
   dj: MediaLibraryEntry[];
   memes: {
-    bbHitsSurvivor: MediaLibraryEntry[];
-    survivorHitsBb: MediaLibraryEntry[];
+    slap: MediaLibraryEntry[];
   };
+  birthdayBand: MediaLibraryEntry[];
 }
 
 export const TV_SUPPORTED_EXTENSIONS: readonly string[];

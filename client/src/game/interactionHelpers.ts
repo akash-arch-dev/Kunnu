@@ -1,16 +1,13 @@
 import {
   INTERACTION_RANGE_BALLOON,
   INTERACTION_RANGE_PLAYER,
-  PARTY_ZONES,
+  SLAP_RANGE,
   findNearestCandleTarget,
   findNearestOtherPlayer,
   findNearestSeat,
   findNearestUnpoppedBalloon,
   findNearestWindowIndex,
-  getFireplaceAnchor,
-  getFridgeAnchor,
   getHeldSliceId,
-  getWindowAnchor,
   hasFreshCake,
   hasGoldenKey,
   isCakeTableOccupied,
@@ -24,7 +21,6 @@ import {
   type RoomSeat,
   type RoomSnapshot,
 } from '@shared/index.ts';
-import type { WorldPromptOverlay } from './Renderer.ts';
 
 export interface InteractionEligibility {
   nearDj: boolean;
@@ -44,7 +40,6 @@ export interface InteractionEligibility {
   cakeTableOccupied: boolean;
   isSitting: boolean;
   nearSeat: RoomSeat | null;
-  nearSofa: boolean;
   heldThrowKind: CakeProjectileKind;
   nearestBalloon: BalloonPublic | null;
   nearCake: boolean;
@@ -61,9 +56,44 @@ export interface InteractionEligibility {
   feedTarget: PlayerSnapshot | null;
   canSmear: boolean;
   smearTarget: PlayerSnapshot | null;
+  slapTarget: PlayerSnapshot | null;
   availableSlices: number;
   poppedBalloons: number;
-  desktopPrompt: WorldPromptOverlay | null;
+}
+
+/**
+ * Finds the nearest valid connected player within SLAP_RANGE.
+ * Deterministic tie-breaking by lexicographic player ID.
+ */
+export function findNearestSlapTarget(
+  origin: { x: number; y: number },
+  selfId: string,
+  players: readonly PlayerSnapshot[],
+  maxRange: number = SLAP_RANGE,
+): PlayerSnapshot | null {
+  let best: PlayerSnapshot | null = null;
+  let bestDist = maxRange;
+  const epsilon = 1e-6;
+
+  for (const candidate of players) {
+    if (candidate.id === selfId || candidate.connectionStatus !== 'connected') {
+      continue;
+    }
+    const dist = Math.hypot(candidate.position.x - origin.x, candidate.position.y - origin.y);
+    if (dist > maxRange + epsilon) {
+      continue;
+    }
+    if (
+      best === null ||
+      dist < bestDist - epsilon ||
+      (Math.abs(dist - bestDist) <= epsilon && candidate.id < best.id)
+    ) {
+      best = candidate;
+      bestDist = dist;
+    }
+  }
+
+  return best;
 }
 
 export function computeInteractionEligibility(
@@ -88,7 +118,6 @@ export function computeInteractionEligibility(
     cakeTableOccupied: false,
     isSitting: false,
     nearSeat: null,
-    nearSofa: false,
     heldThrowKind: 'cake_ball',
     nearestBalloon: null,
     nearCake: false,
@@ -105,9 +134,9 @@ export function computeInteractionEligibility(
     feedTarget: null,
     canSmear: false,
     smearTarget: null,
+    slapTarget: null,
     availableSlices: 0,
     poppedBalloons: 0,
-    desktopPrompt: null,
   };
 
   if (!snapshot || !localPlayerId) {
@@ -177,11 +206,6 @@ export function computeInteractionEligibility(
     }
   }
   const nearSeat = isSitting ? null : findNearestSeat(pos, occupiedSeatIds);
-  const nearSofa = Boolean(
-    (local.seatId && local.seatId.startsWith('sofa_west_main')) ||
-      (nearSeat && nearSeat.propId === 'sofa_west_main') ||
-      Math.hypot(pos.x - 202, pos.y - 532) <= 135,
-  );
   const heldThrowKind: CakeProjectileKind = playerHasFreshCake
     ? 'whole_cake'
     : hasSlice
@@ -205,75 +229,7 @@ export function computeInteractionEligibility(
       : null;
   const canSmear = smearTarget !== null;
 
-  let desktopPrompt: WorldPromptOverlay | null = null;
-  if (canPlaceFreshCake) {
-    desktopPrompt = { position: PARTY_ZONES.cake_area.center, keyLabel: 'E', actionLabel: 'Put Cake on Table' };
-  } else if (canUnlockCake) {
-    desktopPrompt = { position: PARTY_ZONES.cake_area.center, keyLabel: 'E', actionLabel: 'Unlock Cake' };
-  } else if (canCutCake) {
-    desktopPrompt = { position: PARTY_ZONES.cake_area.center, keyLabel: 'E', actionLabel: 'Cut Cake' };
-  } else if (canTakeSlice) {
-    desktopPrompt = { position: PARTY_ZONES.cake_area.center, keyLabel: 'E', actionLabel: 'Take Slice' };
-  } else if (canSmear && smearTarget) {
-    desktopPrompt = { position: smearTarget.position, keyLabel: 'E', actionLabel: `Smear ${smearTarget.name}` };
-  } else if (canFeed && feedTarget) {
-    desktopPrompt = { position: feedTarget.position, keyLabel: 'E', actionLabel: `Feed ${feedTarget.name}` };
-  } else if (nearestBalloon) {
-    desktopPrompt = { position: nearestBalloon.position, keyLabel: 'E', actionLabel: 'Pop Balloon' };
-  } else if (nearDj) {
-    desktopPrompt = { position: PARTY_ZONES.dj_corner.center, keyLabel: 'E', actionLabel: 'DJ Booth' };
-  } else if (nearTv) {
-    desktopPrompt = { position: PARTY_ZONES.tv_area.center, keyLabel: 'E', actionLabel: 'TV Controls' };
-  } else if (nearFridge) {
-    desktopPrompt = {
-      position: getFridgeAnchor(),
-      keyLabel: 'E',
-      actionLabel: fridgeIsOpen ? (playerHasFreshCake ? 'Close Fridge' : 'Take Cake / Close') : 'Open Fridge',
-    };
-  } else if (canSendGift) {
-    desktopPrompt = { position: PARTY_ZONES.gift_corner.center, keyLabel: 'E', actionLabel: 'Send Gift' };
-  } else if (isBb && nearGiftCorner && unopenedGiftCount > 0) {
-    desktopPrompt = { position: PARTY_ZONES.gift_corner.center, keyLabel: 'E', actionLabel: 'Open Gifts' };
-  } else if (nearFireplace) {
-    desktopPrompt = {
-      position: getFireplaceAnchor(),
-      keyLabel: 'E',
-      actionLabel: fireplaceLit ? 'Put Out Fire' : 'Light Fire',
-    };
-  } else if (nearWindowIndex !== null) {
-    const winAnchor = getWindowAnchor(nearWindowIndex);
-    if (winAnchor) {
-      desktopPrompt = {
-        position: { x: winAnchor.x, y: winAnchor.y + 18 },
-        keyLabel: 'E',
-        actionLabel: isNearestWindowClosed ? 'Open Window' : 'Close Window',
-      };
-    }
-  } else if (nearestCandle && nearestCandle.target === 'banquet') {
-    desktopPrompt = {
-      position: nearestCandle.anchor,
-      keyLabel: 'E',
-      actionLabel: isNearestCandleLit ? 'Blow Candles' : 'Light Candles',
-    };
-  } else if (nearestCandle && nearestCandle.target === 'cake') {
-    desktopPrompt = {
-      position: nearestCandle.anchor,
-      keyLabel: 'C',
-      actionLabel: isNearestCandleLit ? 'Blow Candles' : 'Light Candles',
-    };
-  } else if (isSitting) {
-    desktopPrompt = {
-      position: { x: pos.x, y: pos.y - 6 },
-      keyLabel: 'E',
-      actionLabel: 'Stand Up',
-    };
-  } else if (nearSeat) {
-    desktopPrompt = {
-      position: nearSeat.position,
-      keyLabel: 'E',
-      actionLabel: `Sit on ${nearSeat.label}`,
-    };
-  }
+  const slapTarget = findNearestSlapTarget(pos, local.id, snapshot.players, SLAP_RANGE);
 
   return {
     nearDj,
@@ -293,7 +249,6 @@ export function computeInteractionEligibility(
     cakeTableOccupied,
     isSitting,
     nearSeat,
-    nearSofa,
     heldThrowKind,
     nearestBalloon,
     nearCake,
@@ -310,8 +265,8 @@ export function computeInteractionEligibility(
     feedTarget,
     canSmear,
     smearTarget,
+    slapTarget,
     availableSlices,
     poppedBalloons,
-    desktopPrompt,
   };
 }

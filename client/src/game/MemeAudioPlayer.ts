@@ -1,16 +1,14 @@
 import {
-  IC_MEME_COOLDOWN_MS,
-  MEME_BB_HITS_SURVIVOR_ITEMS,
-  MEME_SURVIVOR_HITS_BB_ITEMS,
-  type MemeAudioCategory,
+  MEME_SLAP_ITEMS,
+  SLAP_MEME_COOLDOWN_MS,
   type MemeMediaItem,
 } from '@shared/index.ts';
 
 /**
- * Plays local meme audio files by manifest ID:
+ * Plays local slap meme audio files by manifest ID:
  * - Never streams audio over Socket.IO
- * - Non-interrupting & non-queueing (skips if a meme clip is already playing)
- * - Short cooldown guard
+ * - Non-interrupting & non-queueing (skips if a slap meme clip is already playing)
+ * - Short cooldown guard (SLAP_MEME_COOLDOWN_MS)
  * - Separate volume & mute controls
  * - Missing/broken files fail silently without interrupting gameplay
  */
@@ -19,14 +17,11 @@ export class MemeAudioPlayer {
   private activeAudio: HTMLAudioElement | null = null;
   private isPlaying = false;
   private lastTriggerAt = 0;
-  private volume = 0.7;
+  private volume = 0.75;
   private muted = false;
 
   constructor() {
-    for (const item of MEME_BB_HITS_SURVIVOR_ITEMS) {
-      this.itemsById.set(item.id, item);
-    }
-    for (const item of MEME_SURVIVOR_HITS_BB_ITEMS) {
+    for (const item of MEME_SLAP_ITEMS) {
       this.itemsById.set(item.id, item);
     }
   }
@@ -48,13 +43,13 @@ export class MemeAudioPlayer {
     }
   }
 
-  play(category: MemeAudioCategory, soundId: string): boolean {
-    void category;
+  play(soundId: string): boolean {
+    if (!soundId) return false;
     if (this.muted || this.volume <= 0.01) return false;
     if (typeof Audio === 'undefined') return false;
     const now = Date.now();
     if (this.isPlaying) return false;
-    if (now - this.lastTriggerAt < IC_MEME_COOLDOWN_MS) return false;
+    if (now - this.lastTriggerAt < SLAP_MEME_COOLDOWN_MS) return false;
 
     const item = this.itemsById.get(soundId);
     if (!item) return false;

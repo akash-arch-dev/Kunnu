@@ -1,39 +1,28 @@
 import {
   EMOTE_META,
-  IC_ARENA_COLLIDERS,
-  IC_ARENA_HEIGHT,
-  IC_ARENA_WIDTH,
-  IC_BB_MOVE_SPEED,
-  IC_FRIEND_MOVE_SPEED,
-  IC_FROSTING_SLOW_FACTOR,
-  IC_PLAYABLE_BOUNDS,
-  IC_PLAYER_RADIUS,
   PARTY_ROOM_WORLD,
   PARTY_ZONES,
-  TEASING_EMOTES,
+  SLAP_ANIMATION_MS,
   WORLD_HEIGHT,
   WORLD_WIDTH,
   getBanquetCandleAnchors,
   getEffectiveChillIntensity,
   getFireplaceWarmthAt,
   isRoomInCompleteDarkness,
-  stepPlayerMovement,
   type CandleTargetId,
   type DjAction,
   type GameEvent,
   type GiftOpenedEvent,
-  type InfestedCakeLobbySnapshot,
-  type InfestedCakeMatchSnapshot,
   type LightingMode,
   type LobbyStatus,
   type PartyEmote,
   type PlayerRole,
+  type RabbitBandCelebrationEvent,
   type RoomActionResult,
   type RoomErrorData,
   type RoomSnapshot,
   type SessionJoinedData,
-  type SurvivorAbility,
-  type TeasingEmote,
+  type SlapEvent,
   type TvAction,
 } from '@shared/index.ts';
 import {
@@ -42,7 +31,6 @@ import {
   CollisionSystem,
   EntityManager,
   GameLoop,
-  InfestedCakeRenderer,
   InputManager,
   NetworkClient,
   Renderer,
@@ -50,6 +38,7 @@ import {
   computeInteractionEligibility,
   triggerHaptic,
   type ActiveEmoteBubble,
+  type ActiveSlapVisual,
   type AudioSettings,
   type NetworkConnectionState,
 } from './index.ts';
@@ -75,9 +64,7 @@ export interface GameControllerCallbacks {
   onOpenTvModal: () => void;
   onOpenGiftComposeModal: () => void;
   onOpenGiftInboxModal: () => void;
-  onOpenMiniGameModal?: () => void;
-  onMiniGameLobbyChange?: (lobby: InfestedCakeLobbySnapshot | null) => void;
-  onMiniGameSnapshotChange?: (snapshot: InfestedCakeMatchSnapshot | null) => void;
+  onSlapCooldownChange?: (cooldownUntilMs: number) => void;
   onGiftRevealed: (event: GiftOpenedEvent) => void;
   onBannerToast: (toast: { title: string; subtitle?: string; tone: 'gold' | 'cake' | 'gift' | 'fun' }) => void;
   onAutoplayBlockedChange: (blocked: boolean) => void;
@@ -132,12 +119,11 @@ export class GameController {
   private canvasPointerCleanup: (() => void) | null = null;
   private readonly throwAnimByPlayer = new Map<string, number>();
   private readonly hitFlashByPlayer = new Map<string, number>();
-  private readonly miniGameRenderer = new InfestedCakeRenderer();
-  private miniGameSnapshot: InfestedCakeMatchSnapshot | null = null;
-  private miniGameInputSeq = 1;
-  private miniGamePredictedLocalPos: { x: number; y: number } | null = null;
-  private miniGamePredictedFacing: 'up' | 'down' | 'left' | 'right' = 'down';
-  private miniGameRenderPlayers = new Map<string, { x: number; y: number }>();
+  private activeSlaps: ActiveSlapVisual[] = [];
+  private activeRabbitBand: RabbitBandCelebrationEvent | null = null;
+  private lastBandCelebrationId: string | null = null;
+  private slapCooldownUntil = 0;
+  private serverOffsetMs = 0;
   private smoothedLocalChill = 0;
   private lastReportedLocalChill = -1;
   private lastReportedWarmingByFire = false;
@@ -163,48 +149,12 @@ export class GameController {
 
     this.inputManager.setActionCallbacks({
       onFirstGesture: () => this.audio.unlock(),
-      onInteract: () => {
-        if (this.isInMiniGameArena()) {
-          void this.miniGameInteract();
-        } else {
-          void this.triggerContextInteract();
-        }
-      },
+      onInteract: () => void this.triggerContextInteract(),
       onToggleLights: () => void this.cycleLightingNearDj(),
       onToggleCandles: () => void this.toggleNearbyCandles(),
-      onOpenMiniGames: () => {
-        if (this.inRoom && !this.isInMiniGameArena()) {
-          const elig = computeInteractionEligibility(this.latestSnapshot, this.localPlayerId);
-          if (elig.nearSofa) {
-            this.callbacks.onOpenMiniGameModal?.();
-          }
-        }
-      },
-      onAbility: () => {
-        if (this.isInMiniGameArena()) void this.miniGameUseAbility();
-      },
-      onHideInteract: () => {
-        if (this.isInMiniGameArena()) void this.miniGameInteract();
-      },
-      onReviveChange: (holding) => {
-        if (this.isInMiniGameArena()) void this.miniGameSetRevive(holding);
-      },
-      onThrowCake: () => {
-        if (this.isInMiniGameArena()) {
-          void this.miniGameThrow();
-        } else {
-          void this.throwCakeBall();
-        }
-      },
-      onEmote: (emote) => {
-        if (this.isInMiniGameArena()) {
-          const idx = Math.max(0, TEASING_EMOTES.length - 1);
-          const pick = TEASING_EMOTES[Math.min(idx, Math.abs(emote.charCodeAt(0)) % TEASING_EMOTES.length)];
-          void this.miniGameEmote(pick);
-        } else {
-          void this.sendEmote(emote);
-        }
-      },
+      onSlap: () => void this.slapNearestPlayer(),
+      onThrowCake: () => void this.throwCakeBall(),
+      onEmote: (emote) => void this.sendEmote(emote),
     });
 
     this.network.setListeners({
@@ -216,6 +166,9 @@ export class GameController {
         this.pausedReason = snapshot.pausedReason;
         this.entityManager.applySnapshot(snapshot);
         this.audio.syncDjState(snapshot.dj);
+        if (snapshot.activeRabbitBand && snapshot.activeRabbitBand.celebrationId !== this.lastBandCelebrationId) {
+          this.handleRabbitBand(snapshot.activeRabbitBand);
+        }
         this.callbacks.onSnapshot(snapshot);
       },
       onGameEvent: (event) => this.handleGameEvent(event),
@@ -565,54 +518,8 @@ export class GameController {
           tone: 'gold',
         });
       },
-      onMiniGameLobby: (lobby) => {
-        this.callbacks.onMiniGameLobbyChange?.(lobby);
-      },
-      onMiniGameSnapshot: (snapshot) => {
-        this.miniGameSnapshot = snapshot;
-        if (snapshot) {
-          this.camera.setArenaMode(true, IC_ARENA_WIDTH, IC_ARENA_HEIGHT);
-          const local = snapshot.players.find((p) => p.playerId === this.localPlayerId);
-          if (local) {
-            if (!this.miniGamePredictedLocalPos) {
-              this.miniGamePredictedLocalPos = { x: local.position.x, y: local.position.y };
-              this.miniGamePredictedFacing = local.facing;
-            } else {
-              const err = Math.hypot(
-                local.position.x - this.miniGamePredictedLocalPos.x,
-                local.position.y - this.miniGamePredictedLocalPos.y,
-              );
-              // Snap if teleported/respawned/ejected; otherwise smoothly correct small drift.
-              if (err > 48 || local.hidingSpotId || local.lifeState !== 'alive') {
-                this.miniGamePredictedLocalPos.x = local.position.x;
-                this.miniGamePredictedLocalPos.y = local.position.y;
-                this.miniGamePredictedFacing = local.facing;
-              } else if (err > 2) {
-                this.miniGamePredictedLocalPos.x += (local.position.x - this.miniGamePredictedLocalPos.x) * 0.25;
-                this.miniGamePredictedLocalPos.y += (local.position.y - this.miniGamePredictedLocalPos.y) * 0.25;
-              }
-            }
-          }
-        } else {
-          this.camera.setArenaMode(false);
-          this.miniGameRenderer.clearFx();
-          this.miniGamePredictedLocalPos = null;
-          this.miniGameRenderPlayers.clear();
-          this.shouldSnapCamera = true;
-        }
-        this.callbacks.onMiniGameSnapshotChange?.(snapshot);
-      },
-      onMiniGameMemeAudio: (event) => {
-        this.audio.playMemeSound(event.category, event.soundId);
-      },
-      onMiniGameFx: (event) => {
-        this.miniGameRenderer.pushFx(event);
-        if (event.kind === 'survivor_hit_bb' || event.kind === 'cake_hit') {
-          triggerHaptic('hit');
-        } else if (event.kind === 'revived') {
-          triggerHaptic('celebrate');
-        }
-      },
+      onPlayerSlapped: (event) => this.handlePlayerSlapped(event),
+      onRabbitBand: (event) => this.handleRabbitBand(event),
       onSessionRestored: (data) => {
         this.inRoom = true;
         this.localPlayerId = data.playerId;
@@ -623,6 +530,12 @@ export class GameController {
         this.entityManager.setLocalPlayerId(data.playerId);
         this.entityManager.applySnapshot(data.snapshot);
         this.audio.syncDjState(data.snapshot.dj);
+        if (
+          data.snapshot.activeRabbitBand &&
+          data.snapshot.activeRabbitBand.celebrationId !== this.lastBandCelebrationId
+        ) {
+          this.handleRabbitBand(data.snapshot.activeRabbitBand);
+        }
         this.shouldSnapCamera = true;
         this.inputManager.setEnabled(true);
         this.callbacks.onSessionChange({
@@ -638,6 +551,7 @@ export class GameController {
         this.callbacks.onSessionExpired(error);
       },
       onRttUpdate: (rtt, serverOffsetMs) => {
+        this.serverOffsetMs = serverOffsetMs;
         this.audio.setServerClockOffset(serverOffsetMs);
         this.callbacks.onRttUpdate(rtt);
       },
@@ -682,8 +596,7 @@ export class GameController {
 
     const updateAimFromPointer = (clientX: number, clientY: number) => {
       if (!this.inRoom || this.roomPaused || !this.localPlayerId) return;
-      const arenaLocal = this.miniGameSnapshot?.players.find((p) => p.playerId === this.localPlayerId);
-      const localPos = arenaLocal ? arenaLocal.position : this.entityManager.getLocalPosition();
+      const localPos = this.entityManager.getLocalPosition();
       if (!localPos) return;
       const rect = canvas.getBoundingClientRect();
       const transform = this.camera.computeTransform(this.containerWidth, this.containerHeight);
@@ -730,11 +643,7 @@ export class GameController {
         // Ignore
       }
       if (aim) {
-        if (this.isInMiniGameArena()) {
-          void this.miniGameThrow(aim.dirX, aim.dirY);
-        } else {
-          void this.throwCakeBall(aim.dirX, aim.dirY);
-        }
+        void this.throwCakeBall(aim.dirX, aim.dirY);
       }
     };
 
@@ -968,91 +877,81 @@ export class GameController {
     if (!res.ok) this.callbacks.onEventNotice(res.error.message);
   }
 
-  // === MINI-GAME: INFESTED CAKE ACTIONS ===
+  // === MULTIPLAYER SLAP & RABBIT BAND CELEBRATION ===
 
-  private isInMiniGameArena(): boolean {
-    return (
-      this.miniGameSnapshot !== null &&
-      (this.miniGameSnapshot.phase === 'COUNTDOWN' || this.miniGameSnapshot.phase === 'ACTIVE')
+  private handlePlayerSlapped(event: SlapEvent): void {
+    const now = Date.now();
+    const impactX = (event.actorPosition.x + event.targetPosition.x) * 0.5;
+    const impactY = (event.actorPosition.y + event.targetPosition.y) * 0.5 - 24;
+
+    this.activeSlaps.push({
+      slapId: event.slapId,
+      actorId: event.actorId,
+      targetId: event.targetId,
+      direction: event.direction,
+      startedAt: now,
+      durationMs: SLAP_ANIMATION_MS,
+      impactPosition: { x: impactX, y: impactY },
+    });
+
+    this.renderer.spawnBurst(
+      impactX,
+      impactY,
+      ['#fff5d6', '#ff9bb3', '#ffe073', '#ffffff'],
+      12,
+      125,
     );
+    this.renderer.spawnImpactText(impactX, impactY - 14, 'SLAP!', '#ffe082');
+
+    if (event.actorId === this.localPlayerId) {
+      this.slapCooldownUntil = Math.max(this.slapCooldownUntil, now + event.cooldownMs);
+      this.callbacks.onSlapCooldownChange?.(this.slapCooldownUntil);
+      triggerHaptic('hit');
+    } else if (event.targetId === this.localPlayerId) {
+      triggerHaptic('hit');
+    }
+
+    this.audio.playMemeSound(event.soundId);
+    this.callbacks.onEventNotice(`${event.actorName} slapped ${event.targetName}!`);
   }
 
-  async openMiniGameLobby(): Promise<void> {
+  private handleRabbitBand(event: RabbitBandCelebrationEvent): void {
+    if (this.lastBandCelebrationId === event.celebrationId) {
+      return;
+    }
+    this.lastBandCelebrationId = event.celebrationId;
+    this.activeRabbitBand = event;
+
+    this.audio.playBandCelebration(
+      event.celebrationId,
+      event.trackId,
+      event.startedAtServerTime,
+      event.durationMs,
+    );
+    this.renderer.spawnConfettiShower(this.world.width, 42);
+    triggerHaptic('celebrate');
+    this.callbacks.onBannerToast({
+      title: 'Rabbit Band Celebration!',
+      subtitle: 'The birthday cake is cut!',
+      tone: 'gold',
+    });
+  }
+
+  async slapNearestPlayer(targetPlayerId?: string): Promise<void> {
+    if (!this.inRoom || this.roomPaused) return;
+    if (Date.now() < this.slapCooldownUntil) return;
     this.audio.unlock();
-    const res = await this.network.openMiniGameLobby();
-    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
-  }
-
-  async joinMiniGameLobby(): Promise<void> {
-    this.audio.unlock();
-    const res = await this.network.joinMiniGameLobby();
-    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
-  }
-
-  async leaveMiniGameLobby(): Promise<void> {
-    const res = await this.network.leaveMiniGameLobby();
-    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
-  }
-
-  async selectMiniGameAbility(ability: SurvivorAbility): Promise<void> {
-    const res = await this.network.selectMiniGameAbility(ability);
-    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
-  }
-
-  async startMiniGame(): Promise<void> {
-    this.audio.unlock();
-    const res = await this.network.startMiniGame();
-    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
-  }
-
-  async cancelMiniGameLobby(): Promise<void> {
-    const res = await this.network.cancelMiniGameLobby();
-    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
-  }
-
-  async miniGameThrow(aimX?: number, aimY?: number): Promise<void> {
-    this.audio.unlock();
-    const res = await this.network.miniGameThrow(aimX, aimY);
+    const elig = computeInteractionEligibility(this.latestSnapshot, this.localPlayerId);
+    const chosenTargetId = targetPlayerId ?? elig.slapTarget?.id;
+    if (!chosenTargetId) return;
+    const res = await this.network.slapPlayer(chosenTargetId);
     if (res.ok) {
-      this.audio.playSfx('throw');
-      triggerHaptic('throw');
+      this.slapCooldownUntil = Date.now() + res.data.cooldownMs;
+      this.callbacks.onSlapCooldownChange?.(this.slapCooldownUntil);
+    } else if (res.error.code === 'COOLDOWN' || res.error.code === 'RATE_LIMITED') {
+      this.slapCooldownUntil = Math.max(this.slapCooldownUntil, Date.now() + 250);
+      this.callbacks.onSlapCooldownChange?.(this.slapCooldownUntil);
     }
-  }
-
-  async miniGameInteract(): Promise<void> {
-    this.audio.unlock();
-    const res = await this.network.miniGameInteract();
-    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
-  }
-
-  async miniGameSetRevive(active: boolean, targetId?: string): Promise<void> {
-    await this.network.miniGameRevive(active, targetId);
-  }
-
-  async miniGameUseAbility(): Promise<void> {
-    this.audio.unlock();
-    const res = await this.network.miniGameAbility();
-    if (!res.ok) {
-      this.callbacks.onEventNotice(res.error.message);
-    } else {
-      triggerHaptic('pop');
-    }
-  }
-
-  async miniGameEmote(emote: TeasingEmote): Promise<void> {
-    this.audio.unlock();
-    await this.network.miniGameEmote(emote);
-  }
-
-  async miniGamePlayAgain(): Promise<void> {
-    this.audio.unlock();
-    const res = await this.network.miniGamePlayAgain();
-    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
-  }
-
-  async miniGameReturnToParty(): Promise<void> {
-    const res = await this.network.miniGameReturnToParty();
-    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
   }
 
   async throwCakeBall(aimX?: number, aimY?: number): Promise<void> {
@@ -1234,17 +1133,16 @@ export class GameController {
     this.finaleUntil = 0;
     this.cakeAim = null;
     this.canvasAimPointerId = null;
-    this.miniGameSnapshot = null;
-    this.miniGamePredictedLocalPos = null;
-    this.miniGameRenderPlayers.clear();
-    this.miniGameRenderer.clearFx();
-    this.camera.setArenaMode(false);
+    this.activeSlaps = [];
+    this.activeRabbitBand = null;
+    this.lastBandCelebrationId = null;
+    this.slapCooldownUntil = 0;
+    this.callbacks.onSlapCooldownChange?.(0);
+    this.audio.stopBandCelebration();
     this.entityManager.clear();
     this.camera.reset();
     this.inputManager.setEnabled(false);
     this.inputManager.reset();
-    this.callbacks.onMiniGameLobbyChange?.(null);
-    this.callbacks.onMiniGameSnapshotChange?.(null);
     this.callbacks.onSessionChange(null);
     this.callbacks.onSnapshot(null);
   }
@@ -1449,47 +1347,6 @@ export class GameController {
       return;
     }
     const moveVec = this.inputManager.getMovementVector();
-    if (this.isInMiniGameArena()) {
-      const dt = Math.min(0.055, Math.max(0.001, dtSeconds));
-      const snap = this.miniGameSnapshot;
-      const mgLocal = snap?.players.find((p) => p.playerId === this.localPlayerId);
-      if (snap && snap.phase === 'ACTIVE' && mgLocal && mgLocal.lifeState === 'alive' && !mgLocal.hidingSpotId) {
-        const now = snap.serverTime;
-        const canMove = !(mgLocal.role === 'birthday_boy' && (!snap.bbReleased || now < mgLocal.stunnedUntil));
-        if (canMove && Math.hypot(moveVec.x, moveVec.y) > 0.01) {
-          const speed =
-            mgLocal.role === 'birthday_boy'
-              ? now < mgLocal.slowedUntil
-                ? IC_BB_MOVE_SPEED * IC_FROSTING_SLOW_FACTOR
-                : IC_BB_MOVE_SPEED
-              : IC_FRIEND_MOVE_SPEED;
-          const base = this.miniGamePredictedLocalPos ?? mgLocal.position;
-          const step = stepPlayerMovement(
-            base,
-            this.miniGamePredictedFacing,
-            moveVec.x,
-            moveVec.y,
-            dt,
-            {
-              speed,
-              radius: IC_PLAYER_RADIUS,
-              bounds: IC_PLAYABLE_BOUNDS,
-              colliders: IC_ARENA_COLLIDERS,
-            },
-          );
-          this.miniGamePredictedLocalPos = { x: step.position.x, y: step.position.y };
-          this.miniGamePredictedFacing = step.facing;
-        }
-      }
-      this.network.sendInput({
-        seq: this.miniGameInputSeq++,
-        moveX: moveVec.x,
-        moveY: moveVec.y,
-        dt,
-        timestamp: Date.now(),
-      });
-      return;
-    }
     const input = this.entityManager.predictLocalInput(moveVec, dtSeconds);
     if (input) {
       this.network.sendInput(input);
@@ -1498,48 +1355,6 @@ export class GameController {
 
   private handleFrame(dtMs: number, elapsedMs: number): void {
     if (!this.ctx || !this.canvas) {
-      return;
-    }
-    if (this.inRoom && this.miniGameSnapshot) {
-      const lerpAlpha = 1 - Math.exp(-Math.min(Math.max(dtMs, 0), 100) * 0.018);
-      const smoothedPlayers = this.miniGameSnapshot.players.map((p) => {
-        if (p.playerId === this.localPlayerId && this.miniGamePredictedLocalPos) {
-          return {
-            ...p,
-            position: this.miniGamePredictedLocalPos,
-            facing: this.miniGamePredictedFacing,
-          };
-        }
-        const prev = this.miniGameRenderPlayers.get(p.playerId);
-        if (!prev || Math.hypot(p.position.x - prev.x, p.position.y - prev.y) > 96) {
-          const next = { x: p.position.x, y: p.position.y };
-          this.miniGameRenderPlayers.set(p.playerId, next);
-          return p;
-        }
-        prev.x += (p.position.x - prev.x) * lerpAlpha;
-        prev.y += (p.position.y - prev.y) * lerpAlpha;
-        return { ...p, position: { x: prev.x, y: prev.y } };
-      });
-      const renderSnapshot: InfestedCakeMatchSnapshot = {
-        ...this.miniGameSnapshot,
-        players: smoothedPlayers,
-      };
-      const mgLocal = smoothedPlayers.find((p) => p.playerId === this.localPlayerId);
-      const target = mgLocal ? mgLocal.position : { x: IC_ARENA_WIDTH * 0.5, y: IC_ARENA_HEIGHT * 0.5 };
-      this.camera.follow(target, dtMs, true);
-      const transform = this.camera.computeTransform(this.containerWidth, this.containerHeight);
-      if (this.canvas.width !== transform.canvasWidth || this.canvas.height !== transform.canvasHeight) {
-        this.canvas.width = transform.canvasWidth;
-        this.canvas.height = transform.canvasHeight;
-      }
-      this.miniGameRenderer.render(
-        this.ctx,
-        renderSnapshot,
-        transform,
-        this.localPlayerId,
-        this.containerWidth,
-        this.containerHeight,
-      );
       return;
     }
     this.entityManager.update(dtMs);
@@ -1570,6 +1385,16 @@ export class GameController {
     const now = Date.now();
     if (this.emotes.length > 0) {
       this.emotes = this.emotes.filter((e) => e.expiresAt > now);
+    }
+    if (this.activeSlaps.length > 0) {
+      this.activeSlaps = this.activeSlaps.filter((s) => now < s.startedAt + s.durationMs);
+    }
+    if (this.activeRabbitBand) {
+      const approxServerNow = now + this.serverOffsetMs;
+      if (approxServerNow >= this.activeRabbitBand.startedAtServerTime + this.activeRabbitBand.durationMs) {
+        this.activeRabbitBand = null;
+        this.audio.stopBandCelebration();
+      }
     }
     if (this.danceInvites.size > 0 || this.lastJoinableKey !== '') {
       this.emitJoinableDance(now);
@@ -1638,7 +1463,6 @@ export class GameController {
           floorSplats: this.latestSnapshot?.floorSplats ?? [],
           highlightedBalloonId: elig?.nearestBalloon?.id ?? null,
           emotes: this.emotes,
-          prompt: elig?.desktopPrompt ?? null,
           localRole: this.localRole,
           cakeUnlockAnimUntil: this.cakeUnlockAnimUntil,
           cakeCutAnimUntil: this.cakeCutAnimUntil,
@@ -1653,6 +1477,9 @@ export class GameController {
               : null,
           throwAnimByPlayer: this.throwAnimByPlayer,
           hitFlashByPlayer: this.hitFlashByPlayer,
+          activeSlaps: this.activeSlaps,
+          activeRabbitBand: this.activeRabbitBand,
+          serverTimeOffsetMs: this.serverOffsetMs,
         },
       },
     );

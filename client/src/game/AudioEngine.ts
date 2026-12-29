@@ -1,4 +1,9 @@
-import { DJ_TRACKS, type DjState, type DjTrackInfo, type MemeAudioCategory } from '@shared/index.ts';
+import {
+  BIRTHDAY_BAND_MEDIA_ITEMS,
+  DJ_TRACKS,
+  type DjState,
+  type DjTrackInfo,
+} from '@shared/index.ts';
 import { MemeAudioPlayer } from './MemeAudioPlayer.ts';
 
 export type SfxKind =
@@ -51,6 +56,10 @@ export class AudioEngine {
     memeMuted: false,
   };
   private readonly memePlayer = new MemeAudioPlayer();
+  private bandAudioEl: HTMLAudioElement | null = null;
+  private bandStopTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastCelebrationId: string | null = null;
+  private bandPlaying = false;
   private spatialGain = 1;
   private onAutoplayBlockedChange?: (blocked: boolean) => void;
   private onAudioErrorChange?: (error: string | null) => void;
@@ -107,10 +116,119 @@ export class AudioEngine {
     this.applyVolumeGains();
   }
 
-  playMemeSound(category: MemeAudioCategory, soundId: string): boolean {
+  playMemeSound(soundId: string | null | undefined): boolean {
+    if (!soundId) return false;
     if (this.settings.muted || this.settings.memeMuted) return false;
     this.memePlayer.updateSettings(this.settings.memeVolume, this.settings.memeMuted);
-    return this.memePlayer.play(category, soundId);
+    return this.memePlayer.play(soundId);
+  }
+
+  playBandCelebration(
+    celebrationId: string,
+    trackId: string | null,
+    startedAtServerTime: number,
+    durationMs: number,
+  ): boolean {
+    if (this.lastCelebrationId === celebrationId) {
+      return false;
+    }
+    this.lastCelebrationId = celebrationId;
+
+    const approxServerNow = Date.now() + this.serverOffsetMs;
+    const remainingMs = startedAtServerTime + durationMs - approxServerNow;
+    if (remainingMs <= 120) {
+      return false;
+    }
+
+    this.stopBandCelebration();
+
+    // Schedule clean visual/audio stop matching server celebration duration.
+    this.bandStopTimer = setTimeout(() => {
+      this.stopBandCelebration();
+    }, remainingMs);
+
+    if (!trackId || typeof Audio === 'undefined') {
+      return false;
+    }
+    const item = BIRTHDAY_BAND_MEDIA_ITEMS.find((t) => t.id === trackId);
+    if (!item) {
+      return false;
+    }
+
+    const elapsedSec = Math.max(0, (approxServerNow - startedAtServerTime) / 1000);
+
+    try {
+      const el = new Audio(item.url);
+      el.preload = 'auto';
+      el.loop = false;
+      el.muted = this.settings.muted;
+      el.volume = this.settings.muted ? 0 : Math.max(0, Math.min(1, this.settings.musicVolume * 0.92));
+      this.bandAudioEl = el;
+      this.bandPlaying = true;
+      this.applyVolumeGains();
+
+      const startSynced = () => {
+        if (this.bandAudioEl !== el) return;
+        if (Number.isFinite(el.duration) && el.duration > 0) {
+          if (elapsedSec >= el.duration - 0.15) {
+            this.stopBandCelebration();
+            return;
+          }
+          try {
+            el.currentTime = elapsedSec;
+          } catch {
+            // ignore seek failure before ready
+          }
+        }
+        el.play().catch(() => {
+          if (this.bandAudioEl === el) {
+            this.stopBandCelebration();
+          }
+        });
+      };
+
+      el.addEventListener('ended', () => {
+        if (this.bandAudioEl === el) {
+          this.stopBandCelebration();
+        }
+      }, { once: true });
+      el.addEventListener('error', () => {
+        if (this.bandAudioEl === el) {
+          this.stopBandCelebration();
+        }
+      }, { once: true });
+
+      if (el.readyState >= 1) {
+        startSynced();
+      } else {
+        el.addEventListener('loadedmetadata', startSynced, { once: true });
+        el.load();
+      }
+      return true;
+    } catch {
+      this.stopBandCelebration();
+      return false;
+    }
+  }
+
+  stopBandCelebration(): void {
+    if (this.bandStopTimer !== null) {
+      clearTimeout(this.bandStopTimer);
+      this.bandStopTimer = null;
+    }
+    if (this.bandAudioEl) {
+      try {
+        this.bandAudioEl.pause();
+        this.bandAudioEl.src = '';
+      } catch {
+        // ignore
+      }
+      this.bandAudioEl = null;
+    }
+    if (this.bandPlaying) {
+      this.bandPlaying = false;
+      this.applyVolumeGains();
+    }
   }
 
   setSpatialDistanceGain(factor: number): void {
@@ -127,7 +245,10 @@ export class AudioEngine {
   }
 
   private applyVolumeGains(): void {
-    const effectiveMusic = this.settings.muted ? 0 : this.settings.musicVolume * this.spatialGain;
+    const duckFactor = this.bandPlaying ? 0.22 : 1;
+    const effectiveMusic = this.settings.muted
+      ? 0
+      : this.settings.musicVolume * this.spatialGain * duckFactor;
     const effectiveSfx = this.settings.muted ? 0 : this.settings.sfxVolume;
 
     if (this.musicGain && this.ctx) {
@@ -139,6 +260,12 @@ export class AudioEngine {
     if (this.audioEl) {
       this.audioEl.volume = Math.max(0, Math.min(1, effectiveMusic * 0.85));
       this.audioEl.muted = this.settings.muted;
+    }
+    if (this.bandAudioEl) {
+      this.bandAudioEl.volume = this.settings.muted
+        ? 0
+        : Math.max(0, Math.min(1, this.settings.musicVolume * 0.92));
+      this.bandAudioEl.muted = this.settings.muted;
     }
   }
 
@@ -554,6 +681,7 @@ export class AudioEngine {
   dispose(): void {
     this.playbackGeneration += 1;
     this.stopAllMusic();
+    this.stopBandCelebration();
     this.memePlayer.dispose();
     if (this.audioEl) {
       this.audioEl.onerror = null;

@@ -354,6 +354,23 @@ export const emoteSendPayloadSchema = z.object({
   eventId: idempotencyEventIdSchema,
 });
 
+export const slapPayloadSchema = z.object({
+  targetPlayerId: z.string().trim().min(1).max(64).optional(),
+  eventId: idempotencyEventIdSchema,
+});
+
+export const rabbitBandCelebrationSchema = z.object({
+  roomCode: roomCodeSchema,
+  celebrationId: z.string().min(1).max(64),
+  cutById: z.string().min(1).max(64),
+  cutByName: playerNameSchema,
+  center: vec2Schema,
+  trackId: z.string().max(96).nullable(),
+  startedAtServerTime: z.number().finite(),
+  durationMs: z.number().finite().positive(),
+  timestamp: z.number().finite(),
+});
+
 export const roomSnapshotSchema = z.object({
   code: roomCodeSchema,
   phase: roomPhaseSchema,
@@ -371,6 +388,7 @@ export const roomSnapshotSchema = z.object({
   projectiles: z.array(cakeBallSnapshotSchema).max(32),
   floorSplats: z.array(cakeFloorSplatSchema).max(32).optional(),
   finaleTriggeredAt: z.number().finite().nullable(),
+  activeRabbitBand: rabbitBandCelebrationSchema.nullable().optional(),
 });
 
 export const gameEventSchema = z.discriminatedUnion('type', [

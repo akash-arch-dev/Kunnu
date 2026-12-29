@@ -4,7 +4,7 @@ import {
   CakeSlice,
   Crown,
   Flame,
-  Gamepad2,
+  Hand,
   Minimize2,
   Moon,
   Music,
@@ -29,15 +29,11 @@ import {
   type CandleTargetId,
   type DjAction,
   type GiftOpenedEvent,
-  type InfestedCakeLobbySnapshot,
-  type InfestedCakeMatchSnapshot,
   type LightingMode,
   type LobbyStatus,
   type PartyEmote,
   type PlayerRole,
   type RoomSnapshot,
-  type SurvivorAbility,
-  type TeasingEmote,
   type TvAction,
 } from '@shared/index.ts';
 import {
@@ -46,9 +42,7 @@ import {
   MobilePlayersDrawer,
   RoomPausedOverlay,
 } from './components/GameHud.tsx';
-import { InfestedCakeHud } from './components/InfestedCakeHud.tsx';
 import { JoinScreen } from './components/JoinScreen.tsx';
-import { MiniGameModal } from './components/MiniGameModal.tsx';
 import { MobileControls } from './components/MobileControls.tsx';
 import {
   DjModal,
@@ -118,10 +112,10 @@ export function App() {
   const [playersDrawerOpen, setPlayersDrawerOpen] = useState(false);
 
   const [activeModal, setActiveModal] = useState<
-    'none' | 'dj' | 'tv' | 'gift_compose' | 'gift_inbox' | 'minigames'
+    'none' | 'dj' | 'tv' | 'gift_compose' | 'gift_inbox'
   >('none');
-  const [miniGameLobby, setMiniGameLobby] = useState<InfestedCakeLobbySnapshot | null>(null);
-  const [miniGameSnapshot, setMiniGameSnapshot] = useState<InfestedCakeMatchSnapshot | null>(null);
+  const [slapCooldownUntil, setSlapCooldownUntil] = useState(0);
+  const [slapNow, setSlapNow] = useState(() => Date.now());
   const [revealedGift, setRevealedGift] = useState<GiftOpenedEvent | null>(null);
   const [bannerToast, setBannerToast] = useState<BannerToast | null>(null);
   const [joinableDance, setJoinableDance] = useState<JoinableDanceInvite | null>(null);
@@ -182,13 +176,9 @@ export function App() {
       onOpenTvModal: () => setActiveModal('tv'),
       onOpenGiftComposeModal: () => setActiveModal('gift_compose'),
       onOpenGiftInboxModal: () => setActiveModal('gift_inbox'),
-      onOpenMiniGameModal: () => setActiveModal('minigames'),
-      onMiniGameLobbyChange: (lobby) => setMiniGameLobby(lobby),
-      onMiniGameSnapshotChange: (nextMiniGame) => {
-        setMiniGameSnapshot(nextMiniGame);
-        if (nextMiniGame) {
-          setActiveModal((prev) => (prev === 'minigames' ? 'none' : prev));
-        }
+      onSlapCooldownChange: (until) => {
+        setSlapCooldownUntil(until);
+        setSlapNow(Date.now());
       },
       onGiftRevealed: (event) => setRevealedGift(event),
       onBannerToast: (toast) => showToast(toast),
@@ -226,6 +216,19 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  useEffect(() => {
+    if (slapCooldownUntil <= Date.now()) return;
+    setSlapNow(Date.now());
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setSlapNow(now);
+      if (now >= slapCooldownUntil) {
+        window.clearInterval(id);
+      }
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [slapCooldownUntil]);
 
   // Auto-join /kunu visitors directly as the Birthday Boy named Kunnu
   useEffect(() => {
@@ -353,60 +356,14 @@ export function App() {
     controllerRef.current?.updateAudioSettings(partial);
   }, []);
 
-  const handleOpenMiniGameLobby = useCallback(() => {
-    void controllerRef.current?.openMiniGameLobby();
-  }, []);
-
-  const handleJoinMiniGameLobby = useCallback(() => {
-    void controllerRef.current?.joinMiniGameLobby();
-  }, []);
-
-  const handleLeaveMiniGameLobby = useCallback(() => {
-    void controllerRef.current?.leaveMiniGameLobby();
-  }, []);
-
-  const handleSelectMiniGameAbility = useCallback((ability: SurvivorAbility) => {
-    void controllerRef.current?.selectMiniGameAbility(ability);
-  }, []);
-
-  const handleStartMiniGame = useCallback(() => {
-    void controllerRef.current?.startMiniGame();
-  }, []);
-
-  const handleCancelMiniGameLobby = useCallback(() => {
-    void controllerRef.current?.cancelMiniGameLobby();
-  }, []);
-
-  const handleMiniGameThrow = useCallback(() => {
-    void controllerRef.current?.miniGameThrow();
-  }, []);
-
-  const handleMiniGameInteract = useCallback(() => {
-    void controllerRef.current?.miniGameInteract();
-  }, []);
-
-  const handleMiniGameReviveHold = useCallback((holding: boolean) => {
-    void controllerRef.current?.miniGameSetRevive(holding);
-  }, []);
-
-  const handleMiniGameAbility = useCallback(() => {
-    void controllerRef.current?.miniGameUseAbility();
-  }, []);
-
-  const handleMiniGameEmote = useCallback((emote: TeasingEmote) => {
-    void controllerRef.current?.miniGameEmote(emote);
-  }, []);
-
-  const handleMiniGamePlayAgain = useCallback(() => {
-    void controllerRef.current?.miniGamePlayAgain();
-  }, []);
-
-  const handleMiniGameReturnToParty = useCallback(() => {
-    void controllerRef.current?.miniGameReturnToParty();
+  const handleSlap = useCallback(() => {
+    void controllerRef.current?.slapNearestPlayer();
   }, []);
 
   const isInGame = session !== null && snapshot !== null;
   const isBirthdayBoy = session?.role === 'birthday_boy';
+  const slapRemainingMs = Math.max(0, slapCooldownUntil - slapNow);
+  const slapOnCooldown = slapRemainingMs > 0;
 
   const eligibility = useMemo(
     () => computeInteractionEligibility(snapshot, session?.playerId ?? null),
@@ -533,7 +490,7 @@ export function App() {
           )}
 
           {/* Non-blocking icy frost vignette & badge when the fridge is left open >= 20s; fades near the lit fireplace */}
-          {isInGame && !miniGameSnapshot && (localChill.effectiveChill > 0.01 || localChill.fridgeChillActive) && (
+          {isInGame && (localChill.effectiveChill > 0.01 || localChill.fridgeChillActive) && (
             <>
               {localChill.effectiveChill > 0.01 && (
                 <div
@@ -593,12 +550,11 @@ export function App() {
           )}
 
           {isInGame &&
-            !miniGameSnapshot &&
             !showTouchControls &&
             activeModal === 'none' &&
-            (activeDance ||
+            (eligibility.slapTarget ||
+              activeDance ||
               joinableDance ||
-              eligibility.nearSofa ||
               eligibility.nearDj ||
               eligibility.nearFridge ||
               eligibility.canPlaceFreshCake ||
@@ -611,6 +567,22 @@ export function App() {
               eligibility.nearFireplace ||
               eligibility.nearCandleTarget !== null) && (
               <div className="pointer-events-none absolute bottom-4 left-1/2 z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center justify-center gap-2">
+                {eligibility.slapTarget && (
+                  <button
+                    type="button"
+                    data-testid="desktop-btn-slap"
+                    disabled={snapshot.phase !== 'active' || slapOnCooldown}
+                    onClick={handleSlap}
+                    className="rpg-panel pointer-events-auto inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#ff9bb3] bg-[#9e355b]/95 px-3.5 text-xs font-bold text-[#fff0f4] shadow-lg transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
+                  >
+                    <Hand className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {slapOnCooldown
+                        ? `${(slapRemainingMs / 1000).toFixed(1)}s`
+                        : 'Slap'}
+                    </span>
+                  </button>
+                )}
                 {activeDance && (
                   <button
                     type="button"
@@ -690,20 +662,6 @@ export function App() {
                       {eligibility.isSitting
                         ? 'Stand Up'
                         : `Sit on ${eligibility.nearSeat?.label ?? 'Seat'}`}
-                    </span>
-                  </button>
-                )}
-
-                {eligibility.nearSofa && (
-                  <button
-                    type="button"
-                    data-testid="desktop-btn-open-minigames"
-                    onClick={() => setActiveModal('minigames')}
-                    className="rpg-panel pointer-events-auto inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#f2c14e] bg-[#4c2d14]/95 px-3.5 text-xs font-bold text-[#fff2c7] shadow-lg transition-transform hover:scale-105 active:scale-95"
-                  >
-                    <Gamepad2 className="h-4 w-4" aria-hidden="true" />
-                    <span>
-                      {miniGameLobby ? 'Join Infested Cake' : 'Mini-Games'}
                     </span>
                   </button>
                 )}
@@ -867,65 +825,38 @@ export function App() {
               </div>
             )}
 
-          {isInGame && !miniGameSnapshot && showTouchControls && (
-            <>
-              {eligibility.nearSofa && activeModal === 'none' && (
-                <button
-                  type="button"
-                  data-testid="mobile-btn-open-minigames"
-                  onClick={() => setActiveModal('minigames')}
-                  className="rpg-panel touch-control absolute bottom-[138px] left-4 z-20 inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#f2c14e] bg-[#4c2d14]/95 px-4 text-xs font-bold text-[#fff2c7] shadow-lg active:scale-95"
-                >
-                  <Gamepad2 className="h-4 w-4" aria-hidden="true" />
-                  <span>{miniGameLobby ? 'Join Infested Cake' : 'Mini-Games'}</span>
-                </button>
-              )}
-              <MobileControls
-                disabled={snapshot.phase !== 'active'}
-                eligibility={eligibility}
-                isBirthdayBoy={isBirthdayBoy}
-                lightingMode={snapshot.dj.lightingMode}
-                onJoystickChange={handleJoystickChange}
-                onCakeAimChange={handleCakeAimChange}
-                onThrowCake={handleThrowCake}
-                onPopBalloon={() => void controllerRef.current?.popNearestBalloon()}
-                onOpenDj={() => setActiveModal('dj')}
-                onSetLighting={handleSetLighting}
-                onOpenTv={() => setActiveModal('tv')}
-                onToggleWindow={handleToggleWindow}
-                onToggleFireplace={handleToggleFireplace}
-                onToggleCandles={handleToggleCandles}
-                onToggleFridge={handleToggleFridge}
-                onTakeFridgeCake={handleTakeFridgeCake}
-                onPlaceFreshCake={handlePlaceFreshCake}
-                onOpenGift={() => setActiveModal(isBirthdayBoy ? 'gift_inbox' : 'gift_compose')}
-                onUnlockCake={() => void controllerRef.current?.unlockCake()}
-                onCutCake={() => void controllerRef.current?.cutCake()}
-                onTakeSlice={() => void controllerRef.current?.pickupSlice()}
-                onFeed={() => void controllerRef.current?.feedNearest()}
-                onSmear={() => void controllerRef.current?.smearBirthdayBoy()}
-                onSendEmote={handleSendEmote}
-                onCancelDance={handleCancelDance}
-                onToggleSeat={handleToggleSeat}
-                activeDance={activeDance}
-                joinableDance={joinableDance}
-              />
-            </>
-          )}
-
-          {isInGame && miniGameSnapshot && (
-            <InfestedCakeHud
-              snapshot={miniGameSnapshot}
-              localPlayerId={session.playerId}
-              showTouchControls={showTouchControls}
+          {isInGame && showTouchControls && (
+            <MobileControls
+              disabled={snapshot.phase !== 'active'}
+              eligibility={eligibility}
+              isBirthdayBoy={isBirthdayBoy}
+              lightingMode={snapshot.dj.lightingMode}
               onJoystickChange={handleJoystickChange}
-              onThrow={handleMiniGameThrow}
-              onInteract={handleMiniGameInteract}
-              onReviveHoldChange={handleMiniGameReviveHold}
-              onUseAbility={handleMiniGameAbility}
-              onEmote={handleMiniGameEmote}
-              onPlayAgain={handleMiniGamePlayAgain}
-              onReturnToParty={handleMiniGameReturnToParty}
+              onCakeAimChange={handleCakeAimChange}
+              onThrowCake={handleThrowCake}
+              onPopBalloon={() => void controllerRef.current?.popNearestBalloon()}
+              onOpenDj={() => setActiveModal('dj')}
+              onSetLighting={handleSetLighting}
+              onOpenTv={() => setActiveModal('tv')}
+              onToggleWindow={handleToggleWindow}
+              onToggleFireplace={handleToggleFireplace}
+              onToggleCandles={handleToggleCandles}
+              onToggleFridge={handleToggleFridge}
+              onTakeFridgeCake={handleTakeFridgeCake}
+              onPlaceFreshCake={handlePlaceFreshCake}
+              onOpenGift={() => setActiveModal(isBirthdayBoy ? 'gift_inbox' : 'gift_compose')}
+              onUnlockCake={() => void controllerRef.current?.unlockCake()}
+              onCutCake={() => void controllerRef.current?.cutCake()}
+              onTakeSlice={() => void controllerRef.current?.pickupSlice()}
+              onFeed={() => void controllerRef.current?.feedNearest()}
+              onSmear={() => void controllerRef.current?.smearBirthdayBoy()}
+              onSendEmote={handleSendEmote}
+              onSlap={handleSlap}
+              slapCooldownUntil={slapCooldownUntil}
+              onCancelDance={handleCancelDance}
+              onToggleSeat={handleToggleSeat}
+              activeDance={activeDance}
+              joinableDance={joinableDance}
             />
           )}
 
@@ -1045,21 +976,6 @@ export function App() {
               ? controllerRef.current.openGift(giftId)
               : { ok: false, message: 'Not connected.' }
           }
-          onClose={() => setActiveModal('none')}
-        />
-      )}
-
-      {isInGame && activeModal === 'minigames' && !miniGameSnapshot && (
-        <MiniGameModal
-          lobby={miniGameLobby}
-          localPlayerId={session.playerId}
-          localRole={session.role}
-          onOpenInfestedCake={handleOpenMiniGameLobby}
-          onJoinLobby={handleJoinMiniGameLobby}
-          onLeaveLobby={handleLeaveMiniGameLobby}
-          onSelectAbility={handleSelectMiniGameAbility}
-          onStartMatch={handleStartMiniGame}
-          onCancelLobby={handleCancelMiniGameLobby}
           onClose={() => setActiveModal('none')}
         />
       )}

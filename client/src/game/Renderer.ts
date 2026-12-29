@@ -15,16 +15,20 @@ import {
   getFireplaceWarmthAt,
   getTvMediaById,
   isRoomInCompleteDarkness,
+  RABBIT_BAND_ENTER_MS,
+  RABBIT_BAND_EXIT_MS,
   type AmbianceState,
   type BalloonPublic,
   type CakeBallSnapshot,
   type CakeFloorSplat,
   type CakeStateSnapshot,
   type DjState,
+  type FacingDirection,
   type FurnitureProp,
   type GiftSummary,
   type PartyEmote,
   type PlayerRole,
+  type RabbitBandCelebrationEvent,
   type RoomSeat,
   type TvState,
   type Vec2,
@@ -53,10 +57,14 @@ export interface ActiveEmoteBubble {
   groupSize?: number;
 }
 
-export interface WorldPromptOverlay {
-  position: Vec2;
-  keyLabel: string;
-  actionLabel: string;
+export interface ActiveSlapVisual {
+  slapId: string;
+  actorId: string;
+  targetId: string;
+  direction: FacingDirection;
+  startedAt: number;
+  durationMs: number;
+  impactPosition: Vec2;
 }
 
 export interface CakeAimPreview {
@@ -76,7 +84,6 @@ export interface DynamicWorldRenderState {
   floorSplats?: readonly CakeFloorSplat[];
   highlightedBalloonId: string | null;
   emotes: readonly ActiveEmoteBubble[];
-  prompt: WorldPromptOverlay | null;
   localRole: PlayerRole | null;
   cakeUnlockAnimUntil: number;
   cakeCutAnimUntil: number;
@@ -84,6 +91,9 @@ export interface DynamicWorldRenderState {
   aimPreview: CakeAimPreview | null;
   throwAnimByPlayer?: ReadonlyMap<string, number>;
   hitFlashByPlayer?: ReadonlyMap<string, number>;
+  activeSlaps?: readonly ActiveSlapVisual[];
+  activeRabbitBand?: RabbitBandCelebrationEvent | null;
+  serverTimeOffsetMs?: number;
 }
 
 interface Particle {
@@ -461,7 +471,7 @@ export class Renderer {
     this.drawClosedWindowShutters(ctx, windowsClosed, this.darknessAlpha);
 
     // Layer 1c: Wall-mounted light switch panel beside the DJ booth
-    this.drawDjLightSwitch(ctx, elapsedMs, lightingMode, Boolean(dynamic?.prompt && !options?.previewMode));
+    this.drawDjLightSwitch(ctx, elapsedMs, lightingMode, false);
 
     // Layer 2: Sunbeams/moonbeams, lamp glows (off in dark modes), fireplace warmth, reactive DJ dance pulse
     this.drawAmbientLighting(
@@ -615,6 +625,16 @@ export class Renderer {
       const bubble = dynamic?.emotes.find((e) => e.playerId === entity.id && e.expiresAt > now) ?? null;
       const throwUntil = dynamic?.throwAnimByPlayer?.get(entity.id) ?? 0;
       const flashUntil = dynamic?.hitFlashByPlayer?.get(entity.id) ?? 0;
+      let activeSlapActor: ActiveSlapVisual | null = null;
+      let activeSlapTarget: ActiveSlapVisual | null = null;
+      if (dynamic?.activeSlaps && dynamic.activeSlaps.length > 0) {
+        for (let s = dynamic.activeSlaps.length - 1; s >= 0; s--) {
+          const slap = dynamic.activeSlaps[s];
+          if (now >= slap.startedAt + slap.durationMs) continue;
+          if (!activeSlapActor && slap.actorId === entity.id) activeSlapActor = slap;
+          if (!activeSlapTarget && slap.targetId === entity.id) activeSlapTarget = slap;
+        }
+      }
       drawQueue.push({
         sortY: playerSortY,
         draw: (targetCtx) =>
@@ -630,12 +650,38 @@ export class Renderer {
             warmingByFire ? warmth : 0,
             seat,
             seatProp,
+            activeSlapActor,
+            activeSlapTarget,
           ),
       });
     }
     for (const playerId of this.playerChillById.keys()) {
       if (!activePlayerIds.has(playerId)) {
         this.playerChillById.delete(playerId);
+      }
+    }
+
+    // Rabbit Dance-Band Celebration around the Birthday Boy
+    if (dynamic?.activeRabbitBand) {
+      const serverNow = now + (dynamic.serverTimeOffsetMs ?? 0);
+      const bandElapsed = serverNow - dynamic.activeRabbitBand.startedAtServerTime;
+      if (bandElapsed >= 0 && bandElapsed < dynamic.activeRabbitBand.durationMs) {
+        const bbEntity = entities.find(
+          (e) => e.id === dynamic.activeRabbitBand!.cutById || e.role === 'birthday_boy',
+        );
+        const bandAnchor = bbEntity ? bbEntity.position : dynamic.activeRabbitBand.center;
+        const rabbits = this.computeRabbitBandState(
+          bandAnchor,
+          bandElapsed,
+          dynamic.activeRabbitBand.durationMs,
+        );
+        for (let i = 0; i < rabbits.length; i++) {
+          const r = rabbits[i];
+          drawQueue.push({
+            sortY: r.y,
+            draw: (targetCtx) => this.drawBandRabbit(targetCtx, r, elapsedMs, postLightmapOverlays),
+          });
+        }
       }
     }
 
@@ -649,7 +695,14 @@ export class Renderer {
       drawQueue[i].draw(ctx);
     }
 
-    // Layer 4a: Cake aim dotted trajectory line & flying cake-ball projectiles
+    // Layer 4a: Slap comic swing arcs, Cake aim dotted trajectory line & flying cake-ball projectiles
+    if (dynamic?.activeSlaps && dynamic.activeSlaps.length > 0) {
+      for (const slap of dynamic.activeSlaps) {
+        if (now < slap.startedAt + slap.durationMs) {
+          this.drawSlapImpactFx(ctx, slap, now);
+        }
+      }
+    }
     if (dynamic?.aimPreview && !options?.previewMode && !options?.paused) {
       this.drawCakeAimLine(ctx, entities, dynamic.aimPreview, elapsedMs);
     }
@@ -709,11 +762,6 @@ export class Renderer {
     }
     this.drawEmojiPops(ctx);
     this.drawFloatingTexts(ctx);
-
-    // Layer 6: Contextual world-space prompt pill (for desktop `[E] ...`)
-    if (dynamic?.prompt && !options?.previewMode && !options?.paused) {
-      this.drawWorldPrompt(ctx, dynamic.prompt, elapsedMs);
-    }
 
     // Layer 7: Subtle warm vignette (deeper midnight tint when room lights are off)
     this.drawWarmVignette(ctx, this.darknessAlpha, this.completeDarkBlend);
@@ -2535,6 +2583,8 @@ export class Renderer {
     fireplaceWarmth = 0,
     seat: RoomSeat | null = null,
     seatProp: FurnitureProp | null = null,
+    slapActor: ActiveSlapVisual | null = null,
+    slapTarget: ActiveSlapVisual | null = null,
   ): void {
     const stunShakeX = entity.isStunned ? Math.sin(elapsedMs * 0.08) * 3 : 0;
     const chillShiverX =
@@ -2754,6 +2804,35 @@ export class Renderer {
       }
     }
 
+    // Funny social slap lunge/arm-swing & comical target recoil wobble (no displacement across map)
+    let slapArmSwing: { dir: FacingDirection; progress: number } | null = null;
+    if (slapActor && now < slapActor.startedAt + slapActor.durationMs) {
+      const p = clamp((now - slapActor.startedAt) / slapActor.durationMs, 0, 1);
+      const lunge = Math.sin(p * Math.PI);
+      const dirX = slapActor.direction === 'right' ? 1 : slapActor.direction === 'left' ? -1 : 0;
+      const dirY = slapActor.direction === 'down' ? 1 : slapActor.direction === 'up' ? -1 : 0;
+      animOffsetX += dirX * lunge * 7;
+      animOffsetY += dirY * lunge * 4 - lunge * 2;
+      animRotate += dirX * lunge * 0.22;
+      overrideRow = FACING_TO_ROW[slapActor.direction];
+      slapArmSwing = { dir: slapActor.direction, progress: p };
+    }
+    if (slapTarget && now < slapTarget.startedAt + slapTarget.durationMs) {
+      const p = clamp((now - slapTarget.startedAt) / slapTarget.durationMs, 0, 1);
+      const decay = 1 - p;
+      const pushDir =
+        slapTarget.direction === 'right'
+          ? 1
+          : slapTarget.direction === 'left'
+            ? -1
+            : 1;
+      const recoilWave = Math.sin(p * Math.PI * 3.5) * decay;
+      animRotate += pushDir * (0.34 * decay * Math.sin(p * Math.PI) + recoilWave * 0.14);
+      animOffsetX += pushDir * Math.sin(p * Math.PI) * 3.5 * decay;
+      animScaleX *= 1 + Math.sin(p * Math.PI) * 0.1 * decay;
+      animScaleY *= 1 - Math.sin(p * Math.PI) * 0.08 * decay;
+    }
+
     const anchorX = seatAnchor ? seatAnchor.x : entity.position.x;
     const anchorY = seatAnchor ? seatAnchor.cushionY + 7 : entity.position.y;
     const baseX = Math.round(anchorX + stunShakeX + chillShiverX + throwLungeX);
@@ -2856,6 +2935,32 @@ export class Renderer {
       ctx.fill();
       ctx.stroke();
       ctx.restore();
+      ctx.restore();
+    }
+
+    // Swinging slap hand arc attached to slapper
+    if (slapArmSwing) {
+      const p = slapArmSwing.progress;
+      const swingAngle = -1.2 + Math.min(1, p * 1.45) * 2.5;
+      const faceSign = slapArmSwing.dir === 'left' ? -1 : 1;
+      const handOriginX = px + faceSign * 6;
+      const handOriginY = drawY + 23;
+      ctx.save();
+      ctx.translate(handOriginX, handOriginY);
+      ctx.scale(faceSign, 1);
+      ctx.rotate(swingAngle * 0.65);
+      ctx.fillStyle = '#f8d2b2';
+      ctx.strokeStyle = '#5c341d';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(2, -4, 14, 7, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffd59a';
+      ctx.beginPath();
+      ctx.arc(16, -0.5, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
       ctx.restore();
     }
 
@@ -3146,34 +3251,312 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawWorldPrompt(
+  private drawSlapImpactFx(
     ctx: CanvasRenderingContext2D,
-    prompt: WorldPromptOverlay,
-    elapsedMs: number,
+    slap: ActiveSlapVisual,
+    now: number,
   ): void {
-    const bob = Math.sin(elapsedMs * 0.005) * 2;
-    const cx = Math.round(prompt.position.x);
-    const cy = Math.round(prompt.position.y - 36 + bob);
-    const fullText = prompt.actionLabel;
+    const p = clamp((now - slap.startedAt) / slap.durationMs, 0, 1);
+    const alpha = Math.max(0, 1 - p * 1.05);
+    if (alpha <= 0.02) return;
+
+    const ix = Math.round(slap.impactPosition.x);
+    const iy = Math.round(slap.impactPosition.y - 24);
+    const sign = slap.direction === 'left' ? -1 : 1;
 
     ctx.save();
-    ctx.font = '600 11px "DM Sans", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const w = Math.ceil(ctx.measureText(fullText).width + 16);
-    const h = 22;
-    const x = Math.round(cx - w * 0.5);
-    const y = Math.round(cy - h * 0.5);
+    ctx.globalAlpha = alpha;
 
-    ctx.fillStyle = 'rgba(26, 16, 11, 0.92)';
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = 'rgba(242, 193, 78, 0.88)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    // Motion arc lines
+    ctx.strokeStyle = '#fff5d6';
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(ix - sign * 8, iy + 2, 16 + p * 8, sign > 0 ? -0.9 : Math.PI - 0.9, sign > 0 ? 0.55 : Math.PI + 0.55);
+    ctx.stroke();
 
-    ctx.fillStyle = '#ffe6a3';
-    ctx.fillText(fullText, cx, cy + 0.5);
+    // Comic starburst on impact
+    const outerR = 11 + p * 13;
+    const innerR = 4.5 + p * 5;
+    ctx.fillStyle = '#ffe073';
+    ctx.strokeStyle = '#d9483b';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = (i * Math.PI) / 5 + p * 0.45;
+      const r = i % 2 === 0 ? outerR : innerR;
+      const sx = ix + Math.cos(a) * r;
+      const sy = iy + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
     ctx.restore();
+  }
+
+  private computeRabbitBandState(
+    anchor: Vec2,
+    bandElapsedMs: number,
+    totalDurationMs: number,
+  ): Array<{
+    role: 'leader' | 'drum' | 'trumpet' | 'guitar' | 'flag';
+    x: number;
+    y: number;
+    facingLeft: boolean;
+    phase: number;
+    dancing: boolean;
+    fur: string;
+    vest: string;
+  }> {
+    const enterT = clamp(bandElapsedMs / RABBIT_BAND_ENTER_MS, 0, 1);
+    const exitStart = Math.max(RABBIT_BAND_ENTER_MS, totalDurationMs - RABBIT_BAND_EXIT_MS);
+    const exitT = bandElapsedMs > exitStart ? clamp((bandElapsedMs - exitStart) / RABBIT_BAND_EXIT_MS, 0, 1) : 0;
+    const easeOut = (t: number) => 1 - (1 - t) * (1 - t);
+    const easeIn = (t: number) => t * t;
+
+    const slots: Array<{
+      role: 'leader' | 'drum' | 'trumpet' | 'guitar' | 'flag';
+      ox: number;
+      oy: number;
+      fur: string;
+      vest: string;
+      phase: number;
+      entryX: number;
+      entryY: number;
+    }> = [
+      { role: 'leader', ox: 0, oy: -52, fur: '#fffaf2', vest: '#d9483b', phase: 0, entryX: anchor.x + 120, entryY: PLAYABLE_BOUNDS.maxY + 46 },
+      { role: 'drum', ox: -54, oy: -28, fur: '#f7ece1', vest: '#2f80a0', phase: 1.2, entryX: PLAYABLE_BOUNDS.minX - 42, entryY: anchor.y + 40 },
+      { role: 'trumpet', ox: 54, oy: -28, fur: '#fff4e6', vest: '#c9822b', phase: 2.3, entryX: PLAYABLE_BOUNDS.maxX + 42, entryY: anchor.y + 40 },
+      { role: 'guitar', ox: -48, oy: 34, fur: '#efe6f5', vest: '#7d5ba6', phase: 3.4, entryX: PLAYABLE_BOUNDS.minX - 42, entryY: anchor.y + 110 },
+      { role: 'flag', ox: 48, oy: 34, fur: '#e8f5ee', vest: '#3f8f63', phase: 4.5, entryX: PLAYABLE_BOUNDS.maxX + 42, entryY: anchor.y + 110 },
+    ];
+
+    const centerAnchorX = clamp(anchor.x, PLAYABLE_BOUNDS.minX + 90, PLAYABLE_BOUNDS.maxX - 90);
+    const centerAnchorY = clamp(anchor.y, PLAYABLE_BOUNDS.minY + 90, PLAYABLE_BOUNDS.maxY - 80);
+
+    return slots.map((slot) => {
+      const targetX = clamp(centerAnchorX + slot.ox, PLAYABLE_BOUNDS.minX + 26, PLAYABLE_BOUNDS.maxX - 26);
+      const targetY = clamp(centerAnchorY + slot.oy, PLAYABLE_BOUNDS.minY + 26, PLAYABLE_BOUNDS.maxY - 22);
+      // Keep clear of the Birthday Boy sprite if anchor got clamped near slot
+      let x = targetX;
+      let y = targetY;
+      let facingLeft = slot.ox > 0;
+      let dancing = false;
+
+      if (enterT < 1) {
+        const k = easeOut(enterT);
+        x = slot.entryX + (targetX - slot.entryX) * k;
+        y = slot.entryY + (targetY - slot.entryY) * k;
+        facingLeft = targetX < slot.entryX;
+      } else if (exitT > 0) {
+        const k = easeIn(exitT);
+        x = targetX + (slot.entryX - targetX) * k;
+        y = targetY + (slot.entryY - targetY) * k;
+        facingLeft = slot.entryX < targetX;
+      } else {
+        dancing = true;
+      }
+
+      // Add joyful arrival hop when walking in/out
+      if (!dancing) {
+        y -= Math.abs(Math.sin(bandElapsedMs * 0.011 + slot.phase)) * 8;
+      }
+
+      return {
+        role: slot.role,
+        x: Math.round(x),
+        y: Math.round(y),
+        facingLeft,
+        phase: slot.phase,
+        dancing,
+        fur: slot.fur,
+        vest: slot.vest,
+      };
+    });
+  }
+
+  private drawBandRabbit(
+    ctx: CanvasRenderingContext2D,
+    rabbit: {
+      role: 'leader' | 'drum' | 'trumpet' | 'guitar' | 'flag';
+      x: number;
+      y: number;
+      facingLeft: boolean;
+      phase: number;
+      dancing: boolean;
+      fur: string;
+      vest: string;
+    },
+    elapsedMs: number,
+    postLightmapOverlays?: Array<(targetCtx: CanvasRenderingContext2D) => void>,
+  ): void {
+    const t = elapsedMs * 0.0085 + rabbit.phase;
+    const bounce = rabbit.dancing ? Math.abs(Math.sin(t)) * 6 : 0;
+    const sway = rabbit.dancing ? Math.sin(t * 0.85) * 0.14 : 0;
+    const earWiggle = Math.sin(t * 1.9) * (rabbit.dancing ? 0.24 : 0.1);
+    const rx = rabbit.x;
+    const ry = rabbit.y - Math.round(bounce);
+
+    ctx.save();
+    // Soft ground shadow
+    ctx.fillStyle = 'rgba(24, 12, 6, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(rabbit.x, rabbit.y + 3, 10 - bounce * 0.35, 4.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(rx, ry);
+    ctx.rotate(sway);
+    if (rabbit.facingLeft) {
+      ctx.scale(-1, 1);
+    }
+
+    // Fluffy tail
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(-10, -10, 4, 4);
+
+    // Legs / feet
+    ctx.fillStyle = '#f0d8c8';
+    ctx.fillRect(-6, -3, 4, 5);
+    ctx.fillRect(2, -3, 4, 5);
+
+    // Vest / body
+    ctx.fillStyle = rabbit.vest;
+    ctx.fillRect(-7, -14, 14, 12);
+    ctx.fillStyle = '#ffe9a8';
+    ctx.fillRect(-1, -13, 2, 10);
+
+    // Round pixel rabbit head
+    ctx.fillStyle = rabbit.fur;
+    ctx.fillRect(-8, -26, 16, 13);
+    ctx.fillStyle = '#5c3c28';
+    ctx.fillRect(-8, -27, 16, 1);
+    ctx.fillRect(-9, -26, 1, 12);
+    ctx.fillRect(8, -26, 1, 12);
+
+    // Bouncing floppy ears
+    ctx.save();
+    ctx.translate(-4, -26);
+    ctx.rotate(-0.18 + earWiggle);
+    ctx.fillStyle = rabbit.fur;
+    ctx.fillRect(-3, -12, 5, 13);
+    ctx.fillStyle = '#f4a8b8';
+    ctx.fillRect(-1.5, -9, 2, 8);
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(4, -26);
+    ctx.rotate(0.18 - earWiggle * 0.85);
+    ctx.fillStyle = rabbit.fur;
+    ctx.fillRect(-2, -12, 5, 13);
+    ctx.fillStyle = '#f4a8b8';
+    ctx.fillRect(-0.5, -9, 2, 8);
+    ctx.restore();
+
+    // Cute face
+    ctx.fillStyle = '#2d1c14';
+    ctx.fillRect(-4, -21, 2, 3);
+    ctx.fillRect(3, -21, 2, 3);
+    ctx.fillStyle = '#f28aa3';
+    ctx.fillRect(0, -18, 2, 2);
+    ctx.fillStyle = 'rgba(242, 138, 163, 0.55)';
+    ctx.fillRect(-6, -18, 2, 2);
+    ctx.fillRect(5, -18, 2, 2);
+
+    // Role-specific instrument / prop
+    const propBob = Math.sin(t * 2) * 2;
+    if (rabbit.role === 'leader') {
+      // Cute golden conductor mini-hat & baton
+      ctx.fillStyle = '#2a1812';
+      ctx.fillRect(-6, -30, 12, 4);
+      ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(-5, -28, 10, 2);
+      ctx.save();
+      ctx.translate(8, -12);
+      ctx.rotate(-0.55 + Math.sin(t * 2.2) * 0.55);
+      ctx.fillStyle = '#ffe599';
+      ctx.fillRect(0, -1, 13, 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(11, -2, 3, 4);
+      ctx.restore();
+    } else if (rabbit.role === 'drum') {
+      // Strapped marching drum + drumsticks
+      ctx.fillStyle = '#c83e3b';
+      ctx.fillRect(-7, -11, 16, 8);
+      ctx.fillStyle = '#fff5e0';
+      ctx.fillRect(-7, -11, 16, 2);
+      ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(-5, -9, 2, 6);
+      ctx.fillRect(1, -9, 2, 6);
+      ctx.fillRect(6, -9, 2, 6);
+      ctx.fillStyle = '#e8c28a';
+      ctx.fillRect(-2, -16 + propBob, 2, 6);
+      ctx.fillRect(4, -15 - propBob, 2, 6);
+    } else if (rabbit.role === 'trumpet') {
+      // Tiny golden trumpet
+      ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(4, -17 + propBob * 0.4, 11, 3);
+      ctx.fillStyle = '#ffd966';
+      ctx.fillRect(14, -20 + propBob * 0.4, 4, 9);
+      ctx.fillStyle = '#b57b1b';
+      ctx.fillRect(8, -14 + propBob * 0.4, 2, 2);
+    } else if (rabbit.role === 'guitar') {
+      // Tiny cherry-red guitar strumming
+      ctx.save();
+      ctx.translate(2, -10);
+      ctx.rotate(-0.45 + Math.sin(t * 2.5) * 0.14);
+      ctx.fillStyle = '#d9483b';
+      ctx.fillRect(-6, -3, 10, 7);
+      ctx.fillStyle = '#5c311a';
+      ctx.fillRect(4, -1, 11, 3);
+      ctx.fillStyle = '#ffe6a3';
+      ctx.fillRect(14, -2, 3, 5);
+      ctx.restore();
+    } else if (rabbit.role === 'flag') {
+      // Festive birthday pennant flag waving
+      ctx.save();
+      ctx.translate(7, -11);
+      ctx.rotate(-0.2 + Math.sin(t * 1.9) * 0.35);
+      ctx.fillStyle = '#6b4226';
+      ctx.fillRect(-1, -18, 2, 20);
+      ctx.fillStyle = '#f2c14e';
+      ctx.beginPath();
+      ctx.moveTo(1, -18);
+      ctx.lineTo(14, -13 + Math.sin(t * 3) * 2);
+      ctx.lineTo(1, -7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.restore();
+
+    // Post-lightmap musical notes floating cheerfully over dancing band rabbits
+    if (rabbit.dancing && postLightmapOverlays && Math.sin(t * 0.9 + rabbit.phase) > 0.1) {
+      const noteY = ry - 42 - ((elapsedMs * 0.02 + rabbit.phase * 14) % 14);
+      const noteX = rx + Math.sin(elapsedMs * 0.004 + rabbit.phase) * 7;
+      const glyph = rabbit.role === 'trumpet' || rabbit.role === 'leader' ? '♫' : '♪';
+      const color =
+        rabbit.role === 'leader'
+          ? '#ffe073'
+          : rabbit.role === 'drum'
+            ? '#74daff'
+            : rabbit.role === 'trumpet'
+              ? '#ffd27f'
+              : rabbit.role === 'guitar'
+                ? '#ff9bb3'
+                : '#a8ff99';
+      postLightmapOverlays.push((targetCtx) => {
+        targetCtx.save();
+        targetCtx.font = 'bold 12px "DM Sans", sans-serif';
+        targetCtx.textAlign = 'center';
+        targetCtx.fillStyle = color;
+        targetCtx.fillText(glyph, Math.round(noteX), Math.round(noteY));
+        targetCtx.restore();
+      });
+    }
   }
 
   private drawCakeAimLine(

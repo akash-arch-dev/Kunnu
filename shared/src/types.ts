@@ -1,12 +1,4 @@
 import type { PartyEmote } from './constants.ts';
-import type {
-  InfestedCakeFxEvent,
-  InfestedCakeLobbySnapshot,
-  InfestedCakeMatchSnapshot,
-  MemeAudioEvent,
-  SurvivorAbility,
-  TeasingEmote,
-} from './minigames/infestedCake.ts';
 
 export type PlayerRole = 'birthday_boy' | 'friend';
 
@@ -439,6 +431,42 @@ export interface PartyFinaleEvent {
   reason: string;
 }
 
+// === MULTIPLAYER SLAP SYSTEM ===
+
+export interface SlapPayload {
+  targetPlayerId?: string;
+  eventId?: string;
+}
+
+export interface SlapEvent {
+  roomCode: string;
+  slapId: string;
+  actorId: string;
+  actorName: string;
+  targetId: string;
+  targetName: string;
+  actorPosition: Vec2;
+  targetPosition: Vec2;
+  direction: FacingDirection;
+  soundId: string | null;
+  cooldownMs: number;
+  timestamp: number;
+}
+
+// === RABBIT DANCE-BAND CELEBRATION ===
+
+export interface RabbitBandCelebrationEvent {
+  roomCode: string;
+  celebrationId: string;
+  cutById: string;
+  cutByName: string;
+  center: Vec2;
+  trackId: string | null;
+  startedAtServerTime: number;
+  durationMs: number;
+  timestamp: number;
+}
+
 // === ROOM SNAPSHOT ===
 
 export interface RoomSnapshot {
@@ -458,6 +486,7 @@ export interface RoomSnapshot {
   projectiles: CakeBallSnapshot[];
   floorSplats?: CakeFloorSplat[];
   finaleTriggeredAt: number | null;
+  activeRabbitBand?: RabbitBandCelebrationEvent | null;
 }
 
 export type GameEvent =
@@ -705,10 +734,8 @@ export interface ServerToClientEvents {
     facing: FacingDirection;
   }) => void;
   'party:finale': (event: PartyFinaleEvent) => void;
-  'minigame:lobby': (lobby: InfestedCakeLobbySnapshot | null) => void;
-  'minigame:snapshot': (snapshot: InfestedCakeMatchSnapshot | null) => void;
-  'minigame:meme_audio': (event: MemeAudioEvent) => void;
-  'minigame:fx': (event: InfestedCakeFxEvent) => void;
+  'player:slapped': (event: SlapEvent) => void;
+  'cake:rabbit_band': (event: RabbitBandCelebrationEvent) => void;
 }
 
 export interface ClientToServerEvents {
@@ -790,48 +817,8 @@ export interface ClientToServerEvents {
       result: RoomActionResult<{ seatId: string | null; position: Vec2; facing: FacingDirection }>,
     ) => void,
   ) => void;
-  'minigame:open_lobby': (
-    payload: { miniGameId: 'infested_cake' },
-    callback?: (result: RoomActionResult<InfestedCakeLobbySnapshot>) => void,
-  ) => void;
-  'minigame:join_lobby': (
-    callback?: (result: RoomActionResult<InfestedCakeLobbySnapshot>) => void,
-  ) => void;
-  'minigame:leave_lobby': (
-    callback?: (result: RoomActionResult<InfestedCakeLobbySnapshot | null>) => void,
-  ) => void;
-  'minigame:select_ability': (
-    payload: { ability: SurvivorAbility },
-    callback?: (result: RoomActionResult<InfestedCakeLobbySnapshot>) => void,
-  ) => void;
-  'minigame:start': (
-    callback?: (result: RoomActionResult<InfestedCakeMatchSnapshot>) => void,
-  ) => void;
-  'minigame:cancel_lobby': (
-    callback?: (result: RoomActionResult<{ cancelled: boolean }>) => void,
-  ) => void;
-  'minigame:throw': (
-    payload: { aimX?: number; aimY?: number },
-    callback?: (result: RoomActionResult<{ thrown: boolean }>) => void,
-  ) => void;
-  'minigame:interact': (
-    callback?: (result: RoomActionResult<{ action: string }>) => void,
-  ) => void;
-  'minigame:revive': (
-    payload: { active: boolean; targetId?: string },
-    callback?: (result: RoomActionResult<{ reviving: boolean }>) => void,
-  ) => void;
-  'minigame:ability': (
-    callback?: (result: RoomActionResult<{ used: boolean }>) => void,
-  ) => void;
-  'minigame:emote': (
-    payload: { emote: TeasingEmote },
-    callback?: (result: RoomActionResult<{ emote: TeasingEmote }>) => void,
-  ) => void;
-  'minigame:play_again': (
-    callback?: (result: RoomActionResult<InfestedCakeLobbySnapshot>) => void,
-  ) => void;
-  'minigame:return_to_party': (
-    callback?: (result: RoomActionResult<{ returned: boolean }>) => void,
+  'player:slap': (
+    payload: SlapPayload,
+    callback?: (result: RoomActionResult<SlapEvent>) => void,
   ) => void;
 }

@@ -20,14 +20,10 @@ import {
   giftOpenPayloadSchema,
   giftSendPayloadSchema,
   joinRoomPayloadSchema,
-  miniGameEmoteSchema,
-  miniGameOpenLobbySchema,
-  miniGameReviveSchema,
-  miniGameSelectAbilitySchema,
-  miniGameThrowSchema,
   playerInputSchema,
   reconnectRoomPayloadSchema,
   seatTogglePayloadSchema,
+  slapPayloadSchema,
   tvControlPayloadSchema,
   type ClientToServerEvents,
   type RoomActionResult,
@@ -166,26 +162,11 @@ export function attachGameSocketServer(
     onFinale: (roomCode, event) => {
       io.to(roomCode).emit('party:finale', event);
     },
-    onMiniGameLobby: (roomCode, lobby) => {
-      io.to(roomCode).emit('minigame:lobby', lobby);
+    onPlayerSlapped: (roomCode, event) => {
+      io.to(roomCode).emit('player:slapped', event);
     },
-    onMiniGameSnapshot: (_roomCode, snapshot, participantIds) => {
-      const socketIds = roomManager.getSocketIdsForPlayers(participantIds);
-      for (const sid of socketIds) {
-        io.to(sid).emit('minigame:snapshot', snapshot);
-      }
-    },
-    onMiniGameMemeAudio: (_roomCode, event, participantIds) => {
-      const socketIds = roomManager.getSocketIdsForPlayers(participantIds);
-      for (const sid of socketIds) {
-        io.to(sid).emit('minigame:meme_audio', event);
-      }
-    },
-    onMiniGameFx: (_roomCode, event, participantIds) => {
-      const socketIds = roomManager.getSocketIdsForPlayers(participantIds);
-      for (const sid of socketIds) {
-        io.to(sid).emit('minigame:fx', event);
-      }
+    onRabbitBand: (roomCode, event) => {
+      io.to(roomCode).emit('cake:rabbit_band', event);
     },
   });
 
@@ -242,7 +223,6 @@ export function attachGameSocketServer(
       const result = roomManager.enterMainRoom(socket.id, parsed.data.playerName, parsed.data.role);
       if (result.ok) {
         socket.join(result.data.roomCode);
-        socket.emit('minigame:lobby', roomManager.getMiniGameLobby(result.data.roomCode));
       }
       safeAck(callback, result);
       io.emit('lobby:status', roomManager.getLobbyStatus());
@@ -317,11 +297,6 @@ export function attachGameSocketServer(
       );
       if (result.ok) {
         socket.join(result.data.roomCode);
-        socket.emit('minigame:lobby', roomManager.getMiniGameLobby(result.data.roomCode));
-        const mgSnap = roomManager.getMiniGameSnapshot(result.data.roomCode);
-        if (mgSnap && mgSnap.players.some((p) => p.playerId === result.data.playerId)) {
-          socket.emit('minigame:snapshot', mgSnap);
-        }
       }
       safeAck(callback, result);
     });
@@ -562,111 +537,22 @@ export function attachGameSocketServer(
       safeAck(callback, roomManager.toggleSeat(socket.id, parsed.data.seatId));
     });
 
-    // === MINI-GAME: INFESTED CAKE ===
+    // === MULTIPLAYER SLAP ===
 
-    socket.on('minigame:open_lobby', (rawPayload, callback) => {
+    socket.on('player:slap', (rawPayload, callback) => {
       if (!checkActionRate(callback)) return;
-      const parsed = miniGameOpenLobbySchema.safeParse(rawPayload);
+      const parsed = slapPayloadSchema.safeParse(rawPayload ?? {});
       if (!parsed.success) {
         safeAck(callback, {
           ok: false,
-          error: { code: 'INVALID_PAYLOAD', message: 'Invalid mini-game selection.' },
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid slap request.' },
         });
         return;
       }
-      safeAck(callback, roomManager.openMiniGameLobby(socket.id));
-    });
-
-    socket.on('minigame:join_lobby', (callback) => {
-      if (!checkActionRate(callback)) return;
-      safeAck(callback, roomManager.joinMiniGameLobby(socket.id));
-    });
-
-    socket.on('minigame:leave_lobby', (callback) => {
-      if (!checkActionRate(callback)) return;
-      safeAck(callback, roomManager.leaveMiniGameLobby(socket.id));
-    });
-
-    socket.on('minigame:select_ability', (rawPayload, callback) => {
-      if (!checkActionRate(callback)) return;
-      const parsed = miniGameSelectAbilitySchema.safeParse(rawPayload);
-      if (!parsed.success) {
-        safeAck(callback, {
-          ok: false,
-          error: { code: 'INVALID_PAYLOAD', message: 'Invalid ability selection.' },
-        });
-        return;
-      }
-      safeAck(callback, roomManager.selectMiniGameAbility(socket.id, parsed.data.ability));
-    });
-
-    socket.on('minigame:start', (callback) => {
-      if (!checkActionRate(callback)) return;
-      safeAck(callback, roomManager.startMiniGame(socket.id));
-    });
-
-    socket.on('minigame:cancel_lobby', (callback) => {
-      if (!checkActionRate(callback)) return;
-      safeAck(callback, roomManager.cancelMiniGameLobby(socket.id));
-    });
-
-    socket.on('minigame:throw', (rawPayload, callback) => {
-      if (!checkActionRate(callback)) return;
-      const parsed = miniGameThrowSchema.safeParse(rawPayload ?? {});
-      if (!parsed.success) {
-        safeAck(callback, {
-          ok: false,
-          error: { code: 'INVALID_PAYLOAD', message: 'Invalid throw aim.' },
-        });
-        return;
-      }
-      safeAck(callback, roomManager.miniGameThrow(socket.id, parsed.data.aimX, parsed.data.aimY));
-    });
-
-    socket.on('minigame:interact', (callback) => {
-      if (!checkActionRate(callback)) return;
-      safeAck(callback, roomManager.miniGameInteract(socket.id));
-    });
-
-    socket.on('minigame:revive', (rawPayload, callback) => {
-      if (!checkActionRate(callback)) return;
-      const parsed = miniGameReviveSchema.safeParse(rawPayload);
-      if (!parsed.success) {
-        safeAck(callback, {
-          ok: false,
-          error: { code: 'INVALID_PAYLOAD', message: 'Invalid revive payload.' },
-        });
-        return;
-      }
-      safeAck(callback, roomManager.miniGameRevive(socket.id, parsed.data.active, parsed.data.targetId));
-    });
-
-    socket.on('minigame:ability', (callback) => {
-      if (!checkActionRate(callback)) return;
-      safeAck(callback, roomManager.miniGameAbility(socket.id));
-    });
-
-    socket.on('minigame:emote', (rawPayload, callback) => {
-      if (!checkActionRate(callback)) return;
-      const parsed = miniGameEmoteSchema.safeParse(rawPayload);
-      if (!parsed.success) {
-        safeAck(callback, {
-          ok: false,
-          error: { code: 'INVALID_PAYLOAD', message: 'Invalid teasing emote.' },
-        });
-        return;
-      }
-      safeAck(callback, roomManager.miniGameEmote(socket.id, parsed.data.emote));
-    });
-
-    socket.on('minigame:play_again', (callback) => {
-      if (!checkActionRate(callback)) return;
-      safeAck(callback, roomManager.miniGamePlayAgain(socket.id));
-    });
-
-    socket.on('minigame:return_to_party', (callback) => {
-      if (!checkActionRate(callback)) return;
-      safeAck(callback, roomManager.miniGameReturnToParty(socket.id));
+      safeAck(
+        callback,
+        roomManager.slapPlayer(socket.id, parsed.data.targetPlayerId, parsed.data.eventId),
+      );
     });
 
     socket.on('client:ping', (rawPayload) => {
