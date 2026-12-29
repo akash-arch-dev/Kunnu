@@ -2,19 +2,29 @@ import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent, 
 import {
   CakeSlice,
   Disc3,
+  Flame,
   Gift,
   Heart,
   KeyRound,
   Moon,
+  PanelTopClose,
+  PanelTopOpen,
   Scissors,
   Smile,
   Sparkles,
   Sun,
   Target,
   Tv,
+  Wind,
   Zap,
 } from 'lucide-react';
-import { EMOTE_META, PARTY_EMOTES, type LightingMode, type PartyEmote } from '@shared/index.ts';
+import {
+  EMOTE_META,
+  PARTY_EMOTES,
+  type CandleTargetId,
+  type LightingMode,
+  type PartyEmote,
+} from '@shared/index.ts';
 import type { InteractionEligibility } from '../game/interactionHelpers.ts';
 import { VirtualJoystick } from './VirtualJoystick.tsx';
 
@@ -30,6 +40,9 @@ interface MobileControlsProps {
   onOpenDj: () => void;
   onSetLighting: (mode: LightingMode) => void;
   onOpenTv: () => void;
+  onToggleWindow: (windowIndex?: number) => void;
+  onToggleFireplace: () => void;
+  onToggleCandles: (candleTarget?: CandleTargetId) => void;
   onOpenGift: () => void;
   onUnlockCake: () => void;
   onCutCake: () => void;
@@ -356,6 +369,9 @@ export function MobileControls({
   onOpenDj,
   onSetLighting,
   onOpenTv,
+  onToggleWindow,
+  onToggleFireplace,
+  onToggleCandles,
   onOpenGift,
   onUnlockCake,
   onCutCake,
@@ -551,6 +567,51 @@ export function MobileControls({
               disabled={disabled}
               icon={<Tv className="h-4 w-4" aria-hidden="true" />}
               onTrigger={onOpenTv}
+            />
+          )}
+
+          {eligibility.nearWindowIndex !== null && (
+            <PointerActionButton
+              testId="btn-action-window"
+              label={eligibility.isNearestWindowClosed ? 'OPEN' : 'CLOSE'}
+              accent="moon"
+              disabled={disabled}
+              icon={
+                eligibility.isNearestWindowClosed ? (
+                  <PanelTopOpen className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <PanelTopClose className="h-4 w-4" aria-hidden="true" />
+                )
+              }
+              onTrigger={() => onToggleWindow(eligibility.nearWindowIndex ?? undefined)}
+            />
+          )}
+
+          {eligibility.nearFireplace && (
+            <PointerActionButton
+              testId="btn-action-fireplace"
+              label={eligibility.fireplaceLit ? 'OUT FIRE' : 'FIRE'}
+              accent={eligibility.fireplaceLit ? 'moon' : 'gold'}
+              disabled={disabled}
+              icon={<Flame className="h-4 w-4" aria-hidden="true" />}
+              onTrigger={onToggleFireplace}
+            />
+          )}
+
+          {eligibility.nearCandleTarget !== null && (
+            <PointerActionButton
+              testId="btn-action-candles"
+              label={eligibility.isNearestCandleLit ? 'BLOW' : 'CANDLE'}
+              accent={eligibility.isNearestCandleLit ? 'moon' : 'gold'}
+              disabled={disabled}
+              icon={
+                eligibility.isNearestCandleLit ? (
+                  <Wind className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Flame className="h-4 w-4" aria-hidden="true" />
+                )
+              }
+              onTrigger={() => onToggleCandles(eligibility.nearCandleTarget ?? undefined)}
             />
           )}
 

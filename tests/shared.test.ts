@@ -14,6 +14,7 @@ import {
   gameEventSchema,
   giftMessageSchema,
   isNearZone,
+  isRoomInCompleteDarkness,
   joinRoomPayloadSchema,
   normalizeInputVector,
   playerInputSchema,
@@ -144,6 +145,15 @@ describe('Shared schemas and validation', () => {
         updatedBy: null,
         updatedAt: Date.now(),
       },
+      ambiance: {
+        windowsClosed: [false, false, false, false],
+        fireplaceLit: true,
+        mantleCandlesLit: true,
+        banquetCandlesLit: true,
+        cakeCandlesLit: true,
+        revision: 0,
+        updatedBy: null,
+      },
       balloons: {
         items: balloons,
         keyDiscovered: false,
@@ -162,6 +172,40 @@ describe('Shared schemas and validation', () => {
       finaleTriggeredAt: null,
     });
     expect(snapshotResult.success).toBe(true);
+
+    expect(
+      isRoomInCompleteDarkness(
+        'natural',
+        {
+          windowsClosed: [true, true, true, true],
+          fireplaceLit: false,
+          mantleCandlesLit: false,
+          banquetCandlesLit: false,
+          cakeCandlesLit: false,
+          revision: 1,
+          updatedBy: 'Maya',
+        },
+        false,
+        false,
+      ),
+    ).toBe(true);
+
+    expect(
+      isRoomInCompleteDarkness(
+        'natural',
+        {
+          windowsClosed: [true, true, true, true],
+          fireplaceLit: false,
+          mantleCandlesLit: false,
+          banquetCandlesLit: false,
+          cakeCandlesLit: true,
+          revision: 1,
+          updatedBy: 'Maya',
+        },
+        true,
+        false,
+      ),
+    ).toBe(true);
 
     expect(
       gameEventSchema.safeParse({

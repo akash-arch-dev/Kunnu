@@ -8,6 +8,7 @@ import {
   COOLDOWN_EMOTE_MS,
   COOLDOWN_GIFT_MS,
   COOLDOWN_THROW_MS,
+  COOLDOWN_AMBIANCE_MS,
   COOLDOWN_TV_MS,
   FRIEND_COLORS,
   INPUT_BUFFER_MAX_PER_TICK,
@@ -29,6 +30,8 @@ import {
   resolvePlayerCollisions,
   resolveWorldBounds,
   stepPlayerMovement,
+  type AmbianceAction,
+  type AmbianceState,
   type BalloonPoppedEvent,
   type CakeBallHitEvent,
   type CakeBallSnapshot,
@@ -37,6 +40,7 @@ import {
   type CakeSlicePickedEvent,
   type CakeSmearedEvent,
   type CakeUnlockedEvent,
+  type CandleTargetId,
   type DjAction,
   type DjState,
   type EmoteBroadcastEvent,
@@ -60,6 +64,7 @@ import {
   type Vec2,
 } from '@shared/index.ts';
 import {
+  AmbianceSystem,
   BalloonSystem,
   CakeSystem,
   DjSystem,
@@ -88,6 +93,7 @@ interface ManagedRoom extends Room {
   interaction: InteractionSystem;
   dj: DjSystem;
   tv: TvSystem;
+  ambiance: AmbianceSystem;
   balloons: BalloonSystem;
   cake: CakeSystem;
   projectiles: ProjectileSystem;
@@ -102,6 +108,7 @@ export interface RoomManagerOptions {
   onLobbyChange?: (status: LobbyStatus) => void;
   onDjState?: (roomCode: string, state: DjState) => void;
   onTvState?: (roomCode: string, state: TvState) => void;
+  onAmbianceState?: (roomCode: string, state: AmbianceState) => void;
   onBalloonPopped?: (roomCode: string, event: BalloonPoppedEvent) => void;
   onCakeUnlocked?: (roomCode: string, event: CakeUnlockedEvent) => void;
   onCakeCut?: (roomCode: string, event: CakeCutEvent) => void;
@@ -162,6 +169,7 @@ export function toRoomSnapshot(room: ManagedRoom, serverTime: number): RoomSnaps
     players: Array.from(room.players.values()).map(toPlayerSnapshot),
     dj: room.dj.getState(),
     tv: room.tv.getState(),
+    ambiance: room.ambiance.getState(),
     balloons: room.balloons.getSnapshot(),
     cake: room.cake.getSnapshot(),
     gifts: room.gifts.getPublicSummaries(),
@@ -394,6 +402,7 @@ export class RoomManager {
       interaction: new InteractionSystem(),
       dj: new DjSystem(),
       tv: new TvSystem(this.now()),
+      ambiance: new AmbianceSystem(),
       balloons: new BalloonSystem({ forcedKeyIndex: this.options.forcedKeyBalloonIndex }),
       cake: new CakeSystem(),
       projectiles: new ProjectileSystem(),
@@ -951,6 +960,60 @@ export class RoomManager {
       roomCode: room.code,
       isOn: nextState.isOn,
       currentImageId: nextState.currentImageId,
+      timestamp: now,
+    });
+    this.pushImmediateSnapshot(room, now);
+    return { ok: true, data: nextState };
+  }
+
+  controlAmbiance(
+    socketId: string,
+    action: AmbianceAction,
+    options?: {
+      windowIndex?: number;
+      closed?: boolean;
+      candleTarget?: CandleTargetId;
+      lit?: boolean;
+      eventId?: string;
+    },
+  ): RoomActionResult<AmbianceState> {
+    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    if (room.interaction.isDuplicateEvent(options?.eventId)) {
+      return { ok: true, data: room.ambiance.getState() };
+    }
+
+    const cdErr = room.interaction.checkCooldown(player.id, 'ambiance', COOLDOWN_AMBIANCE_MS, now);
+    if (cdErr) return { ok: false, error: cdErr };
+
+    const cakeIsCut = room.cake.getSnapshot().isCut;
+    const result = room.ambiance.applyAction(player, action, cakeIsCut, {
+      windowIndex: options?.windowIndex,
+      closed: options?.closed,
+      candleTarget: options?.candleTarget,
+      lit: options?.lit,
+    });
+    if (!result.ok) {
+      return result;
+    }
+
+    room.interaction.markCooldown(player.id, 'ambiance', now);
+    room.interaction.recordEventId(options?.eventId);
+    const nextState = result.data.state;
+    room.dirty = true;
+
+    this.options.onAmbianceState?.(room.code, nextState);
+    this.options.onEvent?.(room.code, {
+      type: 'ambiance:updated',
+      roomCode: room.code,
+      action,
+      windowIndex: result.data.windowIndex,
+      candleTarget: result.data.candleTarget,
+      value: result.data.value,
+      playerName: player.name,
       timestamp: now,
     });
     this.pushImmediateSnapshot(room, now);

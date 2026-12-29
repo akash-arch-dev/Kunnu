@@ -1,7 +1,11 @@
 import {
+  PARTY_ROOM_WORLD,
   PARTY_ZONES,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  getBanquetCandleAnchors,
+  isRoomInCompleteDarkness,
+  type CandleTargetId,
   type DjAction,
   type GameEvent,
   type GiftOpenedEvent,
@@ -111,6 +115,7 @@ export class GameController {
       onFirstGesture: () => this.audio.unlock(),
       onInteract: () => void this.triggerContextInteract(),
       onToggleLights: () => void this.cycleLightingNearDj(),
+      onToggleCandles: () => void this.toggleNearbyCandles(),
       onThrowCake: () => void this.throwCakeBall(),
       onEmote: (emote) => void this.sendEmote(emote),
     });
@@ -137,6 +142,31 @@ export class GameController {
       onTvState: (state) => {
         if (this.latestSnapshot) {
           this.latestSnapshot = { ...this.latestSnapshot, tv: state };
+          this.callbacks.onSnapshot(this.latestSnapshot);
+        }
+      },
+      onAmbianceState: (state) => {
+        if (this.latestSnapshot) {
+          const prevComplete = isRoomInCompleteDarkness(
+            this.latestSnapshot.dj.lightingMode,
+            this.latestSnapshot.ambiance,
+            this.latestSnapshot.cake.isCut,
+            this.latestSnapshot.tv.isOn,
+          );
+          this.latestSnapshot = { ...this.latestSnapshot, ambiance: state };
+          const nowComplete = isRoomInCompleteDarkness(
+            this.latestSnapshot.dj.lightingMode,
+            state,
+            this.latestSnapshot.cake.isCut,
+            this.latestSnapshot.tv.isOn,
+          );
+          if (!prevComplete && nowComplete) {
+            this.callbacks.onBannerToast({
+              title: 'Complete Darkness',
+              subtitle: 'All windows, fire & candles are out',
+              tone: 'gift',
+            });
+          }
           this.callbacks.onSnapshot(this.latestSnapshot);
         }
       },
@@ -524,6 +554,40 @@ export class GameController {
     if (!res.ok) this.callbacks.onEventNotice(res.error.message);
   }
 
+  async toggleWindow(windowIndex?: number): Promise<void> {
+    this.audio.unlock();
+    const res = await this.network.controlAmbiance('toggle_window', { windowIndex });
+    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async setAllWindows(closed: boolean): Promise<void> {
+    this.audio.unlock();
+    const res = await this.network.controlAmbiance('set_all_windows', { closed });
+    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async toggleFireplace(): Promise<void> {
+    this.audio.unlock();
+    const res = await this.network.controlAmbiance('toggle_fireplace');
+    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async toggleCandles(candleTarget?: CandleTargetId): Promise<void> {
+    this.audio.unlock();
+    const elig = computeInteractionEligibility(this.latestSnapshot, this.localPlayerId);
+    const target = candleTarget ?? elig.nearCandleTarget;
+    if (!target) return;
+    const res = await this.network.controlAmbiance('toggle_candles', { candleTarget: target });
+    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async toggleNearbyCandles(): Promise<void> {
+    if (!this.inRoom || this.roomPaused) return;
+    const elig = computeInteractionEligibility(this.latestSnapshot, this.localPlayerId);
+    if (!elig.nearCandleTarget) return;
+    await this.toggleCandles(elig.nearCandleTarget);
+  }
+
   getDjPlaybackProgress(): { elapsedMs: number; durationMs: number; ratio: number } {
     return this.audio.getPlaybackProgress();
   }
@@ -629,6 +693,12 @@ export class GameController {
       this.callbacks.onOpenGiftComposeModal();
     } else if (elig.canOpenGifts && elig.nearGiftCorner) {
       this.callbacks.onOpenGiftInboxModal();
+    } else if (elig.nearFireplace) {
+      await this.toggleFireplace();
+    } else if (elig.nearWindowIndex !== null) {
+      await this.toggleWindow(elig.nearWindowIndex);
+    } else if (elig.nearCandleTarget === 'banquet') {
+      await this.toggleCandles('banquet');
     }
   }
 
@@ -737,6 +807,65 @@ export class GameController {
       case 'tv:updated':
         this.callbacks.onEventNotice(event.isOn ? 'TV updated!' : 'TV turned off.');
         break;
+      case 'ambiance:updated': {
+        if (event.action === 'toggle_window') {
+          this.callbacks.onEventNotice(
+            event.value
+              ? `${event.playerName} closed a window shutter.`
+              : `${event.playerName} opened a window.`,
+          );
+        } else if (event.action === 'set_all_windows') {
+          this.callbacks.onEventNotice(
+            event.value
+              ? `${event.playerName} closed all windows.`
+              : `${event.playerName} opened all windows.`,
+          );
+        } else if (event.action === 'toggle_fireplace') {
+          if (!event.value) {
+            const fp = PARTY_ROOM_WORLD.furniture.find((item) => item.kind === 'fireplace');
+            if (fp) {
+              this.renderer.spawnSmokePuff(fp.rect.x + fp.rect.width * 0.5, fp.rect.y + 76, 16);
+            }
+          }
+          this.callbacks.onEventNotice(
+            event.value
+              ? `${event.playerName} lit the fireplace.`
+              : `${event.playerName} put out the fireplace.`,
+          );
+        } else if (event.action === 'toggle_candles') {
+          if (!event.value) {
+            if (event.candleTarget === 'mantle') {
+              const fp = PARTY_ROOM_WORLD.furniture.find((item) => item.kind === 'fireplace');
+              if (fp) {
+                this.renderer.spawnSmokePuff(fp.rect.x + 21, fp.rect.y + 18, 6);
+                this.renderer.spawnSmokePuff(fp.rect.x + fp.rect.width - 21, fp.rect.y + 18, 6);
+              }
+            } else if (event.candleTarget === 'banquet') {
+              for (const anchor of getBanquetCandleAnchors()) {
+                this.renderer.spawnSmokePuff(anchor.x, anchor.y - 22, 6);
+              }
+            } else if (event.candleTarget === 'cake') {
+              this.renderer.spawnSmokePuff(
+                PARTY_ZONES.cake_area.center.x,
+                PARTY_ZONES.cake_area.center.y - 14,
+                10,
+              );
+            }
+          }
+          const label =
+            event.candleTarget === 'mantle'
+              ? 'mantle candles'
+              : event.candleTarget === 'banquet'
+                ? 'table candles'
+                : 'cake candles';
+          this.callbacks.onEventNotice(
+            event.value
+              ? `${event.playerName} lit the ${label}.`
+              : `${event.playerName} blew out the ${label}!`,
+          );
+        }
+        break;
+      }
       case 'balloon:popped':
         this.callbacks.onEventNotice(
           event.containedKey
@@ -838,6 +967,7 @@ export class GameController {
         dynamic: {
           dj: this.latestSnapshot?.dj ?? null,
           tv: this.latestSnapshot?.tv ?? null,
+          ambiance: this.latestSnapshot?.ambiance ?? null,
           balloons: this.latestSnapshot?.balloons.items ?? [],
           cake: this.latestSnapshot?.cake ?? null,
           gifts: this.latestSnapshot?.gifts ?? [],

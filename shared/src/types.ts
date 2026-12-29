@@ -151,6 +151,37 @@ export interface TvControlPayload {
   eventId?: string;
 }
 
+// === ROOM AMBIANCE SYSTEM (WINDOWS, FIREPLACE & CANDLES) ===
+
+export type CandleTargetId = 'mantle' | 'banquet' | 'cake';
+
+export type AmbianceAction = 'toggle_window' | 'set_all_windows' | 'toggle_fireplace' | 'toggle_candles';
+
+export interface AmbianceState {
+  /** Per-window closed state indexed by PARTY_ROOM_WORLD.windows. */
+  windowsClosed: boolean[];
+  /** Whether the north fireplace fire is currently lit. */
+  fireplaceLit: boolean;
+  /** Whether the twin mantle candlesticks on the fireplace are lit. */
+  mantleCandlesLit: boolean;
+  /** Whether the twin brass candlesticks on the banquet table are lit. */
+  banquetCandlesLit: boolean;
+  /** Whether the birthday cake candles are lit (shown while cake is uncut). */
+  cakeCandlesLit: boolean;
+  /** Monotonic state revision for ordered client sync. */
+  revision: number;
+  updatedBy: string | null;
+}
+
+export interface AmbianceControlPayload {
+  action: AmbianceAction;
+  windowIndex?: number;
+  closed?: boolean;
+  candleTarget?: CandleTargetId;
+  lit?: boolean;
+  eventId?: string;
+}
+
 // === BALLOON SYSTEM ===
 
 export interface BalloonPublic {
@@ -374,6 +405,7 @@ export interface RoomSnapshot {
   players: PlayerSnapshot[];
   dj: DjState;
   tv: TvState;
+  ambiance: AmbianceState;
   balloons: BalloonStateSnapshot;
   cake: CakeStateSnapshot;
   gifts: GiftSummary[];
@@ -440,6 +472,16 @@ export type GameEvent =
       roomCode: string;
       isOn: boolean;
       currentImageId: string | null;
+      timestamp: number;
+    }
+  | {
+      type: 'ambiance:updated';
+      roomCode: string;
+      action: AmbianceAction;
+      windowIndex?: number;
+      candleTarget?: CandleTargetId;
+      value: boolean;
+      playerName: string;
       timestamp: number;
     }
   | {
@@ -588,6 +630,7 @@ export interface ServerToClientEvents {
   'server:pong': (payload: { clientSentAt: number; serverTime: number }) => void;
   'dj:state': (state: DjState) => void;
   'tv:state': (state: TvState) => void;
+  'ambiance:state': (state: AmbianceState) => void;
   'balloon:popped': (event: BalloonPoppedEvent) => void;
   'cake:state': (state: CakeStateSnapshot) => void;
   'cake:unlocked': (event: CakeUnlockedEvent) => void;
@@ -629,6 +672,10 @@ export interface ClientToServerEvents {
   'tv:control': (
     payload: TvControlPayload,
     callback?: (result: RoomActionResult<TvState>) => void,
+  ) => void;
+  'ambiance:control': (
+    payload: AmbianceControlPayload,
+    callback?: (result: RoomActionResult<AmbianceState>) => void,
   ) => void;
   'balloon:pop': (
     payload: BalloonPopPayload,

@@ -1,4 +1,6 @@
 import {
+  type AmbianceAction,
+  type AmbianceState,
   type BalloonPoppedEvent,
   type CakeBallHitEvent,
   type CakeBallSnapshot,
@@ -8,6 +10,7 @@ import {
   type CakeSmearedEvent,
   type CakeStateSnapshot,
   type CakeUnlockedEvent,
+  type CandleTargetId,
   type ClientToServerEvents,
   type DjAction,
   type DjState,
@@ -55,6 +58,7 @@ export interface NetworkClientListeners {
   onRttUpdate?: (rttMs: number, serverOffsetMs: number) => void;
   onDjState?: (state: DjState) => void;
   onTvState?: (state: TvState) => void;
+  onAmbianceState?: (state: AmbianceState) => void;
   onBalloonPopped?: (event: BalloonPoppedEvent) => void;
   onCakeState?: (state: CakeStateSnapshot) => void;
   onCakeUnlocked?: (event: CakeUnlockedEvent) => void;
@@ -170,6 +174,7 @@ export class NetworkClient {
     this.socket.on('room:error', (error) => this.listeners.onRoomError?.(error));
     this.socket.on('dj:state', (state) => this.listeners.onDjState?.(state));
     this.socket.on('tv:state', (state) => this.listeners.onTvState?.(state));
+    this.socket.on('ambiance:state', (state) => this.listeners.onAmbianceState?.(state));
     this.socket.on('balloon:popped', (event) => this.listeners.onBalloonPopped?.(event));
     this.socket.on('cake:state', (state) => this.listeners.onCakeState?.(state));
     this.socket.on('cake:unlocked', (event) => this.listeners.onCakeUnlocked?.(event));
@@ -307,6 +312,31 @@ export class NetworkClient {
   controlTv(action: TvAction, imageId?: string): Promise<RoomActionResult<TvState>> {
     return this.emitAction((socket, cb) =>
       socket.emit('tv:control', { action, imageId, eventId: makeEventId('tv') }, cb),
+    );
+  }
+
+  controlAmbiance(
+    action: AmbianceAction,
+    options?: {
+      windowIndex?: number;
+      closed?: boolean;
+      candleTarget?: CandleTargetId;
+      lit?: boolean;
+    },
+  ): Promise<RoomActionResult<AmbianceState>> {
+    return this.emitAction((socket, cb) =>
+      socket.emit(
+        'ambiance:control',
+        {
+          action,
+          windowIndex: options?.windowIndex,
+          closed: options?.closed,
+          candleTarget: options?.candleTarget,
+          lit: options?.lit,
+          eventId: makeEventId('amb'),
+        },
+        cb,
+      ),
     );
   }
 

@@ -2,12 +2,18 @@ import {
   INTERACTION_RANGE_BALLOON,
   INTERACTION_RANGE_PLAYER,
   PARTY_ZONES,
+  findNearestCandleTarget,
   findNearestOtherPlayer,
   findNearestUnpoppedBalloon,
+  findNearestWindowIndex,
+  getFireplaceAnchor,
   getHeldSliceId,
+  getWindowAnchor,
   hasGoldenKey,
+  isNearFireplace,
   isNearZone,
   type BalloonPublic,
+  type CandleTargetId,
   type PlayerSnapshot,
   type RoomSnapshot,
 } from '@shared/index.ts';
@@ -16,6 +22,13 @@ import type { WorldPromptOverlay } from './Renderer.ts';
 export interface InteractionEligibility {
   nearDj: boolean;
   nearTv: boolean;
+  nearWindowIndex: number | null;
+  isNearestWindowClosed: boolean;
+  allWindowsClosed: boolean;
+  nearFireplace: boolean;
+  fireplaceLit: boolean;
+  nearCandleTarget: CandleTargetId | null;
+  isNearestCandleLit: boolean;
   nearestBalloon: BalloonPublic | null;
   nearCake: boolean;
   canUnlockCake: boolean;
@@ -43,6 +56,13 @@ export function computeInteractionEligibility(
   const empty: InteractionEligibility = {
     nearDj: false,
     nearTv: false,
+    nearWindowIndex: null,
+    isNearestWindowClosed: false,
+    allWindowsClosed: false,
+    nearFireplace: false,
+    fireplaceLit: true,
+    nearCandleTarget: null,
+    isNearestCandleLit: true,
     nearestBalloon: null,
     nearCake: false,
     canUnlockCake: false,
@@ -79,6 +99,30 @@ export function computeInteractionEligibility(
   const hasSlice = getHeldSliceId(local.inventory) !== null;
   const nearDj = isNearZone(pos, 'dj_corner');
   const nearTv = isNearZone(pos, 'tv_area');
+  const nearWindowIndex = findNearestWindowIndex(pos);
+  const ambiance = snapshot.ambiance;
+  const isNearestWindowClosed =
+    nearWindowIndex !== null ? Boolean(ambiance?.windowsClosed?.[nearWindowIndex]) : false;
+  const allWindowsClosed = Boolean(
+    ambiance?.windowsClosed && ambiance.windowsClosed.length > 0 && ambiance.windowsClosed.every(Boolean),
+  );
+  const nearFireplace = isNearFireplace(pos);
+  const fireplaceLit = ambiance ? ambiance.fireplaceLit : true;
+  const nearestCandle = findNearestCandleTarget(pos, snapshot.cake.isCut);
+  const nearCandleTarget = nearestCandle?.target ?? null;
+  const isNearestCandleLit = nearestCandle
+    ? nearestCandle.target === 'mantle'
+      ? ambiance
+        ? ambiance.mantleCandlesLit
+        : true
+      : nearestCandle.target === 'banquet'
+        ? ambiance
+          ? ambiance.banquetCandlesLit
+          : true
+        : ambiance
+          ? ambiance.cakeCandlesLit
+          : true
+    : false;
   const nearestBalloon = findNearestUnpoppedBalloon(pos, snapshot.balloons.items, INTERACTION_RANGE_BALLOON);
   const nearCake = isNearZone(pos, 'cake_area');
   const nearGiftCorner = isNearZone(pos, 'gift_corner');
@@ -130,11 +174,45 @@ export function computeInteractionEligibility(
     desktopPrompt = { position: PARTY_ZONES.gift_corner.center, keyLabel: 'E', actionLabel: 'Send Gift' };
   } else if (isBb && nearGiftCorner && unopenedGiftCount > 0) {
     desktopPrompt = { position: PARTY_ZONES.gift_corner.center, keyLabel: 'E', actionLabel: 'Open Gifts' };
+  } else if (nearFireplace) {
+    desktopPrompt = {
+      position: getFireplaceAnchor(),
+      keyLabel: 'E',
+      actionLabel: fireplaceLit ? 'Put Out Fire' : 'Light Fire',
+    };
+  } else if (nearWindowIndex !== null) {
+    const winAnchor = getWindowAnchor(nearWindowIndex);
+    if (winAnchor) {
+      desktopPrompt = {
+        position: { x: winAnchor.x, y: winAnchor.y + 18 },
+        keyLabel: 'E',
+        actionLabel: isNearestWindowClosed ? 'Open Window' : 'Close Window',
+      };
+    }
+  } else if (nearestCandle && nearestCandle.target === 'banquet') {
+    desktopPrompt = {
+      position: nearestCandle.anchor,
+      keyLabel: 'E',
+      actionLabel: isNearestCandleLit ? 'Blow Candles' : 'Light Candles',
+    };
+  } else if (nearestCandle && nearestCandle.target === 'cake') {
+    desktopPrompt = {
+      position: nearestCandle.anchor,
+      keyLabel: 'C',
+      actionLabel: isNearestCandleLit ? 'Blow Candles' : 'Light Candles',
+    };
   }
 
   return {
     nearDj,
     nearTv,
+    nearWindowIndex,
+    isNearestWindowClosed,
+    allWindowsClosed,
+    nearFireplace,
+    fireplaceLit,
+    nearCandleTarget,
+    isNearestCandleLit,
     nearestBalloon,
     nearCake,
     canUnlockCake,

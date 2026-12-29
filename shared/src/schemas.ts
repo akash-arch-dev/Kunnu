@@ -188,6 +188,34 @@ export const tvStateSchema = z.object({
   updatedAt: z.number().finite(),
 });
 
+export const candleTargetIdSchema = z.enum(['mantle', 'banquet', 'cake']);
+
+export const ambianceActionSchema = z.enum([
+  'toggle_window',
+  'set_all_windows',
+  'toggle_fireplace',
+  'toggle_candles',
+]);
+
+export const ambianceControlPayloadSchema = z.object({
+  action: ambianceActionSchema,
+  windowIndex: z.number().int().min(0).max(15).optional(),
+  closed: z.boolean().optional(),
+  candleTarget: candleTargetIdSchema.optional(),
+  lit: z.boolean().optional(),
+  eventId: idempotencyEventIdSchema,
+});
+
+export const ambianceStateSchema = z.object({
+  windowsClosed: z.array(z.boolean()).min(1).max(16),
+  fireplaceLit: z.boolean(),
+  mantleCandlesLit: z.boolean(),
+  banquetCandlesLit: z.boolean(),
+  cakeCandlesLit: z.boolean(),
+  revision: z.number().int().min(0),
+  updatedBy: z.string().max(64).nullable(),
+});
+
 export const balloonPopPayloadSchema = z.object({
   balloonId: z.string().trim().min(1).max(64),
   eventId: idempotencyEventIdSchema,
@@ -311,6 +339,7 @@ export const roomSnapshotSchema = z.object({
   players: z.array(playerSnapshotSchema).max(MAX_PLAYERS_PER_ROOM),
   dj: djStateSchema,
   tv: tvStateSchema,
+  ambiance: ambianceStateSchema.optional(),
   balloons: balloonStateSnapshotSchema,
   cake: cakeStateSnapshotSchema,
   gifts: z.array(giftSummarySchema).max(GIFT_MAX_PER_ROOM),
@@ -377,6 +406,16 @@ export const gameEventSchema = z.discriminatedUnion('type', [
     roomCode: roomCodeSchema,
     isOn: z.boolean(),
     currentImageId: z.string().max(96).nullable(),
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('ambiance:updated'),
+    roomCode: roomCodeSchema,
+    action: ambianceActionSchema,
+    windowIndex: z.number().int().min(0).max(15).optional(),
+    candleTarget: candleTargetIdSchema.optional(),
+    value: z.boolean(),
+    playerName: playerNameSchema,
     timestamp: z.number().finite(),
   }),
   z.object({

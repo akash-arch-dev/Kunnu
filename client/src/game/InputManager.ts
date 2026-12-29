@@ -23,6 +23,7 @@ export interface InputActionCallbacks {
   onInteract?: () => void;
   onThrowCake?: () => void;
   onToggleLights?: () => void;
+  onToggleCandles?: () => void;
   onEmote?: (emote: PartyEmote) => void;
   onFirstGesture?: () => void;
 }
@@ -59,6 +60,9 @@ export class InputManager {
       } else if (event.code === 'KeyL') {
         event.preventDefault();
         this.callbacks.onToggleLights?.();
+      } else if (event.code === 'KeyC') {
+        event.preventDefault();
+        this.callbacks.onToggleCandles?.();
       } else if (event.code === 'Space' || event.code === 'KeyF') {
         event.preventDefault();
         this.callbacks.onThrowCake?.();

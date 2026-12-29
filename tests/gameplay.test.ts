@@ -15,6 +15,10 @@ import {
   PARTY_ZONES,
   PLAYABLE_BOUNDS,
   PLAYER_COLLIDER_RADIUS,
+  getBanquetCandleAnchors,
+  getFireplaceAnchor,
+  getWindowAnchor,
+  isRoomInCompleteDarkness,
   tvControlPayloadSchema,
   type PartyFinaleEvent,
 } from '@shared/index.ts';
@@ -514,5 +518,113 @@ describe('Birthday Party Room v0.2/v0.3/v1.0 gameplay systems', () => {
         imageId: 'https://evil.example/pic.png',
       }).success,
     ).toBe(false);
+  });
+
+  it('controls windows, fireplace, and candles with proximity checks to reach complete darkness', () => {
+    let clock = 4_000_000;
+    const ambianceEvents: string[] = [];
+    const manager = createManager({
+      now: () => clock,
+      onEvent: (_code, event) => {
+        if (event.type === 'ambiance:updated') {
+          ambianceEvents.push(`${event.action}:${event.candleTarget ?? event.windowIndex ?? 'all'}=${event.value}`);
+        }
+      },
+    });
+
+    const host = manager.createRoom('s-amb', 'Kunnu', 'birthday_boy');
+    if (!host.ok) throw new Error('create failed');
+    const code = host.data.roomCode;
+    const pid = host.data.playerId;
+
+    // Far away -> rejected for window, fireplace, candles
+    placePlayer(manager, code, pid, 1300, 820);
+    expect(manager.controlAmbiance('s-amb', 'toggle_window', { windowIndex: 0 }).ok).toBe(false);
+    expect(manager.controlAmbiance('s-amb', 'toggle_fireplace').ok).toBe(false);
+    expect(manager.controlAmbiance('s-amb', 'toggle_candles', { candleTarget: 'banquet' }).ok).toBe(false);
+    expect(manager.controlAmbiance('s-amb', 'toggle_candles', { candleTarget: 'cake' }).ok).toBe(false);
+
+    // Switch to natural lighting mode at DJ corner
+    placePlayer(manager, code, pid, PARTY_ZONES.dj_corner.center.x, PARTY_ZONES.dj_corner.center.y);
+    expect(manager.controlDj('s-amb', 'set_lighting', undefined, undefined, 'natural').ok).toBe(true);
+
+    // Close window 0 near DJ, then close all windows
+    const win0 = getWindowAnchor(0)!;
+    placePlayer(manager, code, pid, win0.x, win0.y + 80);
+    clock += 300;
+    const w0 = manager.controlAmbiance('s-amb', 'toggle_window', { windowIndex: 0 });
+    expect(w0.ok).toBe(true);
+    if (w0.ok) expect(w0.data.windowsClosed[0]).toBe(true);
+
+    clock += 300;
+    const allClosed = manager.controlAmbiance('s-amb', 'set_all_windows', { closed: true });
+    expect(allClosed.ok).toBe(true);
+    if (allClosed.ok) expect(allClosed.data.windowsClosed).toEqual([true, true, true, true]);
+
+    // Put out fireplace and blow out mantle candles
+    const fp = getFireplaceAnchor();
+    placePlayer(manager, code, pid, fp.x, fp.y + 60);
+    clock += 300;
+    const fpOff = manager.controlAmbiance('s-amb', 'toggle_fireplace');
+    expect(fpOff.ok).toBe(true);
+    if (fpOff.ok) expect(fpOff.data.fireplaceLit).toBe(false);
+
+    clock += 300;
+    const mantleOff = manager.controlAmbiance('s-amb', 'toggle_candles', { candleTarget: 'mantle' });
+    expect(mantleOff.ok).toBe(true);
+    if (mantleOff.ok) expect(mantleOff.data.mantleCandlesLit).toBe(false);
+
+    // Blow out banquet candles
+    const bq = getBanquetCandleAnchors()[0];
+    placePlayer(manager, code, pid, bq.x, bq.y + 60);
+    clock += 300;
+    const bqOff = manager.controlAmbiance('s-amb', 'toggle_candles', { candleTarget: 'banquet' });
+    expect(bqOff.ok).toBe(true);
+    if (bqOff.ok) expect(bqOff.data.banquetCandlesLit).toBe(false);
+
+    // Not complete darkness yet because cake candles are still lit
+    const beforeCakeSnap = manager.getRoomSnapshot(code)!;
+    expect(
+      isRoomInCompleteDarkness(
+        beforeCakeSnap.dj.lightingMode,
+        beforeCakeSnap.ambiance,
+        beforeCakeSnap.cake.isCut,
+        beforeCakeSnap.tv.isOn,
+      ),
+    ).toBe(false);
+
+    // Blow out cake candles -> complete darkness!
+    placePlayer(manager, code, pid, PARTY_ZONES.cake_area.center.x, PARTY_ZONES.cake_area.center.y);
+    clock += 300;
+    const cakeOff = manager.controlAmbiance('s-amb', 'toggle_candles', { candleTarget: 'cake' });
+    expect(cakeOff.ok).toBe(true);
+    if (cakeOff.ok) expect(cakeOff.data.cakeCandlesLit).toBe(false);
+
+    const darkSnap = manager.getRoomSnapshot(code)!;
+    expect(
+      isRoomInCompleteDarkness(
+        darkSnap.dj.lightingMode,
+        darkSnap.ambiance,
+        darkSnap.cake.isCut,
+        darkSnap.tv.isOn,
+      ),
+    ).toBe(true);
+
+    // Relight fireplace breaks complete darkness
+    placePlayer(manager, code, pid, fp.x, fp.y + 60);
+    clock += 300;
+    const fpOn = manager.controlAmbiance('s-amb', 'toggle_fireplace');
+    expect(fpOn.ok).toBe(true);
+    const relitSnap = manager.getRoomSnapshot(code)!;
+    expect(
+      isRoomInCompleteDarkness(
+        relitSnap.dj.lightingMode,
+        relitSnap.ambiance,
+        relitSnap.cake.isCut,
+        relitSnap.tv.isOn,
+      ),
+    ).toBe(false);
+
+    expect(ambianceEvents.length).toBe(7);
   });
 });

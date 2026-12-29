@@ -6,6 +6,7 @@ import {
   INPUT_RATE_WINDOW_MS,
   SIMULATION_TICK_MS,
   SNAPSHOT_BROADCAST_MS,
+  ambianceControlPayloadSchema,
   balloonPopPayloadSchema,
   cakeActionPayloadSchema,
   cakeFeedPayloadSchema,
@@ -107,6 +108,9 @@ export function attachGameSocketServer(
     },
     onTvState: (roomCode, state) => {
       io.to(roomCode).emit('tv:state', state);
+    },
+    onAmbianceState: (roomCode, state) => {
+      io.to(roomCode).emit('ambiance:state', state);
     },
     onBalloonPopped: (roomCode, event) => {
       io.to(roomCode).emit('balloon:popped', event);
@@ -334,6 +338,28 @@ export function attachGameSocketServer(
       safeAck(
         callback,
         roomManager.controlTv(socket.id, parsed.data.action, parsed.data.eventId, parsed.data.imageId),
+      );
+    });
+
+    socket.on('ambiance:control', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = ambianceControlPayloadSchema.safeParse(rawPayload);
+      if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid room control command.' },
+        });
+        return;
+      }
+      safeAck(
+        callback,
+        roomManager.controlAmbiance(socket.id, parsed.data.action, {
+          windowIndex: parsed.data.windowIndex,
+          closed: parsed.data.closed,
+          candleTarget: parsed.data.candleTarget,
+          lit: parsed.data.lit,
+          eventId: parsed.data.eventId,
+        }),
       );
     });
 

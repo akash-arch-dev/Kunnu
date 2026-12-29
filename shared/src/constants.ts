@@ -80,12 +80,16 @@ export const INTERACTION_RANGE_CAKE = 132;
 export const INTERACTION_RANGE_GIFT = 136;
 export const INTERACTION_RANGE_TV = 138;
 export const INTERACTION_RANGE_PLAYER = 96;
+export const INTERACTION_RANGE_WINDOW = 165;
+export const INTERACTION_RANGE_FIREPLACE = 148;
+export const INTERACTION_RANGE_CANDLES = 138;
 
 export const COOLDOWN_DJ_MS = 220;
 export const COOLDOWN_BALLOON_POP_MS = 180;
 export const COOLDOWN_CAKE_ACTION_MS = 250;
 export const COOLDOWN_GIFT_MS = 400;
 export const COOLDOWN_TV_MS = 180;
+export const COOLDOWN_AMBIANCE_MS = 180;
 export const COOLDOWN_THROW_MS = 800;
 export const COOLDOWN_EMOTE_MS = 1200;
 

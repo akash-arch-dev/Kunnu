@@ -1,10 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Crown, Minimize2, Moon, Music, RotateCw, Sparkles, Sun, X } from 'lucide-react';
+import {
+  Crown,
+  Flame,
+  Minimize2,
+  Moon,
+  Music,
+  PanelTopClose,
+  PanelTopOpen,
+  RotateCw,
+  Sparkles,
+  Sun,
+  Wind,
+  X,
+} from 'lucide-react';
 import {
   APP_CONFIG,
   MAIN_ROOM_CODE,
   MAX_FRIENDS_PER_ROOM,
   MAX_PLAYERS_PER_ROOM,
+  type CandleTargetId,
   type DjAction,
   type GiftOpenedEvent,
   type LightingMode,
@@ -283,6 +297,22 @@ export function App() {
     void controllerRef.current?.controlTv(action, imageId);
   }, []);
 
+  const handleToggleWindow = useCallback((windowIndex?: number) => {
+    void controllerRef.current?.toggleWindow(windowIndex);
+  }, []);
+
+  const handleSetAllWindows = useCallback((closed: boolean) => {
+    void controllerRef.current?.setAllWindows(closed);
+  }, []);
+
+  const handleToggleFireplace = useCallback(() => {
+    void controllerRef.current?.toggleFireplace();
+  }, []);
+
+  const handleToggleCandles = useCallback((candleTarget?: CandleTargetId) => {
+    void controllerRef.current?.toggleCandles(candleTarget);
+  }, []);
+
   const handleSendEmote = useCallback((emote: PartyEmote) => {
     void controllerRef.current?.sendEmote(emote);
   }, []);
@@ -433,58 +463,158 @@ export function App() {
             </div>
           )}
 
-          {isInGame && !showTouchControls && eligibility.nearDj && activeModal === 'none' && (
-            <div
-              data-testid="desktop-dj-lights-bar"
-              className="rpg-panel absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-xl border border-[#8f6142]/90 bg-[#21140f]/92 px-2.5 py-2 backdrop-blur-sm"
-            >
-              <span className="mr-1 font-display text-[10px] font-bold tracking-wide text-[#f1dcc3]">
-                LIGHTS
-              </span>
-              <button
-                type="button"
-                data-testid="desktop-btn-lights-party"
-                onClick={() => handleSetLighting('party')}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
-                  snapshot.dj.lightingMode === 'party'
-                    ? 'border-[#f08cff] bg-[#522066] text-[#fde8ff] shadow-[0_0_12px_rgba(214,78,255,0.45)]'
-                    : 'border-[#4a3225] bg-[#2e1c14] text-[#e0cbb5] hover:border-[#b86bd1]'
-                }`}
-              >
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Party Mode</span>
-              </button>
-              <button
-                type="button"
-                data-testid="desktop-btn-lights-natural"
-                onClick={() => handleSetLighting('natural')}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
-                  snapshot.dj.lightingMode === 'natural'
-                    ? 'border-[#96c0ff] bg-[#1e3152] text-[#e8f2ff] shadow-[0_0_12px_rgba(120,175,255,0.35)]'
-                    : 'border-[#4a3225] bg-[#2e1c14] text-[#e0cbb5] hover:border-[#6895d1]'
-                }`}
-              >
-                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Party Lights Off</span>
-              </button>
-              <button
-                type="button"
-                data-testid="desktop-btn-lights-normal"
-                onClick={() => handleSetLighting('normal')}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
-                  snapshot.dj.lightingMode === 'normal'
-                    ? 'border-[#ffe082] bg-[#5e411a] text-[#fff4cc]'
-                    : 'border-[#4a3225] bg-[#2e1c14] text-[#e0cbb5] hover:border-[#c89854]'
-                }`}
-              >
-                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Room On</span>
-              </button>
-              <span className="ml-1 rounded bg-[#362218] px-1.5 py-0.5 font-mono text-[10px] text-[#bfa692]">
-                L
-              </span>
-            </div>
-          )}
+          {isInGame &&
+            !showTouchControls &&
+            activeModal === 'none' &&
+            (eligibility.nearDj ||
+              eligibility.nearWindowIndex !== null ||
+              eligibility.nearFireplace ||
+              eligibility.nearCandleTarget !== null) && (
+              <div className="pointer-events-none absolute bottom-4 left-1/2 z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center justify-center gap-2">
+                {eligibility.nearDj && (
+                  <div
+                    data-testid="desktop-dj-lights-bar"
+                    className="rpg-panel pointer-events-auto flex items-center gap-1.5 rounded-xl border border-[#8f6142]/90 bg-[#21140f]/92 px-2.5 py-2 backdrop-blur-sm"
+                  >
+                    <span className="mr-1 font-display text-[10px] font-bold tracking-wide text-[#f1dcc3]">
+                      LIGHTS
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="desktop-btn-lights-party"
+                      onClick={() => handleSetLighting('party')}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                        snapshot.dj.lightingMode === 'party'
+                          ? 'border-[#f08cff] bg-[#522066] text-[#fde8ff] shadow-[0_0_12px_rgba(214,78,255,0.45)]'
+                          : 'border-[#4a3225] bg-[#2e1c14] text-[#e0cbb5] hover:border-[#b86bd1]'
+                      }`}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Party Mode</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="desktop-btn-lights-natural"
+                      onClick={() => handleSetLighting('natural')}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                        snapshot.dj.lightingMode === 'natural'
+                          ? 'border-[#96c0ff] bg-[#1e3152] text-[#e8f2ff] shadow-[0_0_12px_rgba(120,175,255,0.35)]'
+                          : 'border-[#4a3225] bg-[#2e1c14] text-[#e0cbb5] hover:border-[#6895d1]'
+                      }`}
+                    >
+                      <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Party Lights Off</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="desktop-btn-lights-normal"
+                      onClick={() => handleSetLighting('normal')}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                        snapshot.dj.lightingMode === 'normal'
+                          ? 'border-[#ffe082] bg-[#5e411a] text-[#fff4cc]'
+                          : 'border-[#4a3225] bg-[#2e1c14] text-[#e0cbb5] hover:border-[#c89854]'
+                      }`}
+                    >
+                      <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Room On</span>
+                    </button>
+                    <span className="ml-1 rounded bg-[#362218] px-1.5 py-0.5 font-mono text-[10px] text-[#bfa692]">
+                      L
+                    </span>
+                  </div>
+                )}
+
+                {(eligibility.nearWindowIndex !== null ||
+                  eligibility.nearFireplace ||
+                  eligibility.nearCandleTarget !== null) && (
+                  <div
+                    data-testid="desktop-ambiance-bar"
+                    className="rpg-panel pointer-events-auto flex items-center gap-1.5 rounded-xl border border-[#8f6142]/90 bg-[#21140f]/92 px-2.5 py-2 backdrop-blur-sm"
+                  >
+                    {eligibility.nearWindowIndex !== null && (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="desktop-btn-toggle-window"
+                          onClick={() => handleToggleWindow(eligibility.nearWindowIndex ?? undefined)}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#6895d1]/80 bg-[#1e3152] px-2.5 text-xs font-semibold text-[#e8f2ff] transition-colors hover:border-[#96c0ff]"
+                        >
+                          {eligibility.isNearestWindowClosed ? (
+                            <PanelTopOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <PanelTopClose className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>
+                            {eligibility.isNearestWindowClosed ? 'Open Window' : 'Close Window'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="desktop-btn-toggle-all-windows"
+                          onClick={() => handleSetAllWindows(!eligibility.allWindowsClosed)}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#4a3225] bg-[#2e1c14] px-2.5 text-xs font-semibold text-[#e0cbb5] transition-colors hover:border-[#96c0ff]"
+                        >
+                          <span>{eligibility.allWindowsClosed ? 'Open All' : 'Close All'}</span>
+                        </button>
+                        {!eligibility.nearFireplace && eligibility.nearCandleTarget !== 'banquet' && (
+                          <span className="rounded bg-[#362218] px-1.5 py-0.5 font-mono text-[10px] text-[#bfa692]">
+                            E
+                          </span>
+                        )}
+                      </>
+                    )}
+
+                    {eligibility.nearFireplace && (
+                      <button
+                        type="button"
+                        data-testid="desktop-btn-toggle-fireplace"
+                        onClick={handleToggleFireplace}
+                        className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                          eligibility.fireplaceLit
+                            ? 'border-[#e8a454]/80 bg-[#4f2814] text-[#ffe9cc] hover:border-[#ffd28a]'
+                            : 'border-[#6895d1]/80 bg-[#1e3152] text-[#e8f2ff] hover:border-[#96c0ff]'
+                        }`}
+                      >
+                        <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{eligibility.fireplaceLit ? 'Put Out Fire' : 'Light Fire'}</span>
+                        <span className="ml-0.5 rounded bg-black/30 px-1 py-0.5 font-mono text-[10px]">
+                          E
+                        </span>
+                      </button>
+                    )}
+
+                    {eligibility.nearCandleTarget !== null && (
+                      <button
+                        type="button"
+                        data-testid="desktop-btn-toggle-candles"
+                        onClick={() => handleToggleCandles(eligibility.nearCandleTarget ?? undefined)}
+                        className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                          eligibility.isNearestCandleLit
+                            ? 'border-[#f2c14e]/80 bg-[#4a3214] text-[#fff1c7] hover:border-[#ffe082]'
+                            : 'border-[#6895d1]/80 bg-[#1e3152] text-[#e8f2ff] hover:border-[#96c0ff]'
+                        }`}
+                      >
+                        {eligibility.isNearestCandleLit ? (
+                          <Wind className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {eligibility.isNearestCandleLit ? 'Blow Candles' : 'Light Candles'}
+                        </span>
+                        <span className="ml-0.5 rounded bg-black/30 px-1 py-0.5 font-mono text-[10px]">
+                          {eligibility.nearCandleTarget === 'cake' ||
+                          eligibility.nearFireplace ||
+                          eligibility.nearWindowIndex !== null
+                            ? 'C'
+                            : 'E'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
           {isInGame && showTouchControls && (
             <MobileControls
@@ -499,6 +629,9 @@ export function App() {
               onOpenDj={() => setActiveModal('dj')}
               onSetLighting={handleSetLighting}
               onOpenTv={() => setActiveModal('tv')}
+              onToggleWindow={handleToggleWindow}
+              onToggleFireplace={handleToggleFireplace}
+              onToggleCandles={handleToggleCandles}
               onOpenGift={() => setActiveModal(isBirthdayBoy ? 'gift_inbox' : 'gift_compose')}
               onUnlockCake={() => void controllerRef.current?.unlockCake()}
               onCutCake={() => void controllerRef.current?.cutCake()}
