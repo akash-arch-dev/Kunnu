@@ -359,13 +359,27 @@ export const slapPayloadSchema = z.object({
   eventId: idempotencyEventIdSchema,
 });
 
+export const bandInstrumentSchema = z.enum([
+  'guitar',
+  'piano',
+  'drums',
+  'trumpet',
+  'saxophone',
+  'violin',
+  'accordion',
+  'tambourine',
+]);
+
 export const rabbitBandCelebrationSchema = z.object({
   roomCode: roomCodeSchema,
   celebrationId: z.string().min(1).max(64),
   cutById: z.string().min(1).max(64),
   cutByName: playerNameSchema,
   center: vec2Schema,
+  tableOrigin: vec2Schema.optional(),
   trackId: z.string().max(96).nullable(),
+  audioMode: z.enum(['stems', 'arrangement', 'none']).optional(),
+  stems: z.record(bandInstrumentSchema, z.string().min(1).max(96)).optional(),
   startedAtServerTime: z.number().finite(),
   durationMs: z.number().finite().positive(),
   timestamp: z.number().finite(),

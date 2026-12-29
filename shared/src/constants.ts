@@ -66,18 +66,39 @@ export const GIFT_MESSAGE_MAX_LENGTH = 300;
 export const GIFT_MAX_PER_ROOM = 32;
 
 import {
+  BIRTHDAY_BAND_ARRANGEMENTS,
   BIRTHDAY_BAND_MEDIA_ITEMS,
+  BIRTHDAY_BAND_STEMS,
   DJ_MEDIA_ITEMS,
   MEME_SLAP_ITEMS,
   TV_MEDIA_ITEMS,
+  type BandInstrument,
   type BirthdayBandMediaItem,
   type DjMediaItem,
   type MemeMediaItem,
   type TvMediaItem,
 } from './generated/mediaManifest.ts';
 
-export { TV_MEDIA_ITEMS, DJ_MEDIA_ITEMS, MEME_SLAP_ITEMS, BIRTHDAY_BAND_MEDIA_ITEMS };
-export type { TvMediaItem, DjMediaItem, MemeMediaItem, BirthdayBandMediaItem };
+export {
+  TV_MEDIA_ITEMS,
+  DJ_MEDIA_ITEMS,
+  MEME_SLAP_ITEMS,
+  BIRTHDAY_BAND_MEDIA_ITEMS,
+  BIRTHDAY_BAND_ARRANGEMENTS,
+  BIRTHDAY_BAND_STEMS,
+};
+export type { TvMediaItem, DjMediaItem, MemeMediaItem, BirthdayBandMediaItem, BandInstrument };
+
+export const BIRTHDAY_BAND_INSTRUMENTS: readonly BandInstrument[] = [
+  'guitar',
+  'piano',
+  'drums',
+  'trumpet',
+  'saxophone',
+  'violin',
+  'accordion',
+  'tambourine',
+] as const;
 
 export const INTERACTION_RANGE_DJ = 126;
 export const INTERACTION_RANGE_BALLOON = 88;
@@ -102,12 +123,14 @@ export const COOLDOWN_EMOTE_MS = 1200;
 
 export const SLAP_RANGE = 76; // World-space proximity radius (~60–80 units)
 export const SLAP_COOLDOWN_MS = 1500; // Per-player independent cooldown
-export const SLAP_MEME_COOLDOWN_MS = 350; // Short non-spam guard for slap meme channel
-export const SLAP_ANIMATION_MS = 460;
+export const SLAP_ANIMATION_MS = 480;
+export const SLAP_STUN_DURATION_MS = 300; // Brief funny reaction stun on victim
+export const SLAP_STUN_IMMUNITY_MS = 900; // Prevents rapid multi-slaps from stun-locking victim
 
-export const RABBIT_BAND_DURATION_MS = 14_000; // Full celebration length
-export const RABBIT_BAND_ENTER_MS = 2_400; // Walk/hop in from edge
-export const RABBIT_BAND_EXIT_MS = 2_400; // Coordinated exit off-screen
+export const RABBIT_BAND_DURATION_MS = 14_500; // Full 12–15s celebration length
+export const RABBIT_BAND_EMERGE_MS = 2_000; // 0–2s emerge secretly from under cake table
+export const RABBIT_BAND_ENTER_MS = 4_600; // 2–4.6s hop & gather into band formation
+export const RABBIT_BAND_EXIT_MS = 2_400; // 12.1–14.5s finale dance & dive back beneath table
 
 export const CAKE_BALL_SPEED = 460; // px/sec
 export const CAKE_BALL_RADIUS = 8;
@@ -148,6 +171,7 @@ export const ITEM_TYPE_FRESH_CAKE = 'fresh_cake';
 
 export const EFFECT_CAKE_HIT = 'cake_hit';
 export const EFFECT_CAKE_STUNNED = 'cake_stunned';
+export const EFFECT_SLAP_STUNNED = 'slap_stunned';
 export const EFFECT_CAKE_SMEARED = 'cake_smeared';
 export const EFFECT_CAKE_FED = 'cake_fed';
 

@@ -120,6 +120,8 @@ export class GameController {
   private readonly throwAnimByPlayer = new Map<string, number>();
   private readonly hitFlashByPlayer = new Map<string, number>();
   private activeSlaps: ActiveSlapVisual[] = [];
+  private readonly seenSlapIds = new Set<string>();
+  private readonly seenSlapOrder: string[] = [];
   private activeRabbitBand: RabbitBandCelebrationEvent | null = null;
   private lastBandCelebrationId: string | null = null;
   private slapCooldownUntil = 0;
@@ -880,6 +882,16 @@ export class GameController {
   // === MULTIPLAYER SLAP & RABBIT BAND CELEBRATION ===
 
   private handlePlayerSlapped(event: SlapEvent): void {
+    if (this.seenSlapIds.has(event.slapId)) {
+      return;
+    }
+    this.seenSlapIds.add(event.slapId);
+    this.seenSlapOrder.push(event.slapId);
+    if (this.seenSlapOrder.length > 64) {
+      const oldest = this.seenSlapOrder.shift();
+      if (oldest) this.seenSlapIds.delete(oldest);
+    }
+
     const now = Date.now();
     const impactX = (event.actorPosition.x + event.targetPosition.x) * 0.5;
     const impactY = (event.actorPosition.y + event.targetPosition.y) * 0.5 - 24;
@@ -892,22 +904,26 @@ export class GameController {
       startedAt: now,
       durationMs: SLAP_ANIMATION_MS,
       impactPosition: { x: impactX, y: impactY },
+      stunApplied: event.stunApplied,
     });
 
+    this.hitFlashByPlayer.set(event.targetId, now + 180);
     this.renderer.spawnBurst(
       impactX,
       impactY,
       ['#fff5d6', '#ff9bb3', '#ffe073', '#ffffff'],
-      12,
-      125,
+      14,
+      140,
     );
     this.renderer.spawnImpactText(impactX, impactY - 14, 'SLAP!', '#ffe082');
 
     if (event.actorId === this.localPlayerId) {
       this.slapCooldownUntil = Math.max(this.slapCooldownUntil, now + event.cooldownMs);
       this.callbacks.onSlapCooldownChange?.(this.slapCooldownUntil);
+      this.renderer.triggerScreenShake(2.4, 110);
       triggerHaptic('hit');
     } else if (event.targetId === this.localPlayerId) {
+      this.renderer.triggerScreenShake(5.5, 190);
       triggerHaptic('hit');
     }
 
@@ -927,12 +943,16 @@ export class GameController {
       event.trackId,
       event.startedAtServerTime,
       event.durationMs,
+      {
+        audioMode: event.audioMode,
+        stems: event.stems,
+      },
     );
-    this.renderer.spawnConfettiShower(this.world.width, 42);
+    this.renderer.spawnConfettiShower(this.world.width, 64);
     triggerHaptic('celebrate');
     this.callbacks.onBannerToast({
-      title: 'Rabbit Band Celebration!',
-      subtitle: 'The birthday cake is cut!',
+      title: 'Rabbit Band Surprise!',
+      subtitle: '8 musicians jumped out from under the cake table!',
       tone: 'gold',
     });
   }
@@ -1134,6 +1154,8 @@ export class GameController {
     this.cakeAim = null;
     this.canvasAimPointerId = null;
     this.activeSlaps = [];
+    this.seenSlapIds.clear();
+    this.seenSlapOrder.length = 0;
     this.activeRabbitBand = null;
     this.lastBandCelebrationId = null;
     this.slapCooldownUntil = 0;
@@ -1479,6 +1501,9 @@ export class GameController {
           hitFlashByPlayer: this.hitFlashByPlayer,
           activeSlaps: this.activeSlaps,
           activeRabbitBand: this.activeRabbitBand,
+          bandInstrumentLevels: this.activeRabbitBand
+            ? this.audio.getBandInstrumentLevels()
+            : undefined,
           serverTimeOffsetMs: this.serverOffsetMs,
         },
       },

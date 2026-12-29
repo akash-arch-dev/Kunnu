@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
 import {
+  EFFECT_SLAP_STUNNED,
   MEME_SLAP_ITEMS,
   SLAP_COOLDOWN_MS,
   SLAP_RANGE,
+  SLAP_STUN_DURATION_MS,
+  SLAP_STUN_IMMUNITY_MS,
   isWithinRange,
   type FacingDirection,
   type MemeMediaItem,
@@ -60,6 +63,8 @@ export function selectNearestSlapCandidate(
 export interface SlapSystemOptions {
   cooldownMs?: number;
   range?: number;
+  stunDurationMs?: number;
+  stunImmunityMs?: number;
   clips?: readonly MemeMediaItem[];
   rng?: () => number;
 }
@@ -70,18 +75,25 @@ export interface SlapSystemOptions {
  * - Validates room presence, target existence, distance, and individual per-player cooldown
  * - No global room cooldown so multiple players can slap simultaneously
  * - Selects a random slap meme sound ID avoiding immediate repeat when >1 clip exists
+ * - Applies a short ~300ms victim stun with anti-stun-lock immunity window:
+ *   rapid slaps still play their audio and reaction visuals without extending the stun!
  */
 export class SlapSystem {
   private readonly cooldownMs: number;
   private readonly range: number;
+  private readonly stunDurationMs: number;
+  private readonly stunImmunityMs: number;
   private readonly clips: readonly MemeMediaItem[];
   private readonly rng: () => number;
   private readonly lastSlapByPlayer = new Map<string, number>();
+  private readonly lastStunByVictim = new Map<string, number>();
   private lastSoundId: string | null = null;
 
   constructor(options: SlapSystemOptions = {}) {
     this.cooldownMs = options.cooldownMs ?? SLAP_COOLDOWN_MS;
     this.range = options.range ?? SLAP_RANGE;
+    this.stunDurationMs = options.stunDurationMs ?? SLAP_STUN_DURATION_MS;
+    this.stunImmunityMs = options.stunImmunityMs ?? SLAP_STUN_IMMUNITY_MS;
     this.clips = options.clips ?? MEME_SLAP_ITEMS;
     this.rng = options.rng ?? Math.random;
   }
@@ -169,7 +181,36 @@ export class SlapSystem {
 
     const direction = computeFacingToward(actor.position, target.position);
     actor.facing = direction;
+    actor.velocity.x = 0;
+    actor.velocity.y = 0;
     this.lastSlapByPlayer.set(actor.id, now);
+
+    // Apply brief ~300ms victim stun ONLY if outside the anti-stun-lock immunity window.
+    // Subsequent rapid slaps still broadcast sound + visual impact without extending stun.
+    const lastStunAt = this.lastStunByVictim.get(target.id);
+    const canStunVictim =
+      this.stunDurationMs > 0 &&
+      (lastStunAt === undefined || now - lastStunAt >= this.stunImmunityMs);
+
+    let stunApplied = false;
+    if (canStunVictim) {
+      stunApplied = true;
+      this.lastStunByVictim.set(target.id, now);
+      const stunUntil = now + this.stunDurationMs;
+      target.stunnedUntil = Math.max(target.stunnedUntil ?? 0, stunUntil);
+      target.velocity.x = 0;
+      target.velocity.y = 0;
+      target.statusEffects = target.statusEffects.filter(
+        (effect) => effect.effectType !== EFFECT_SLAP_STUNNED,
+      );
+      target.statusEffects.push({
+        id: `slap_stun_${now}_${crypto.randomBytes(3).toString('hex')}`,
+        effectType: EFFECT_SLAP_STUNNED,
+        startedAt: now,
+        durationMs: this.stunDurationMs,
+        metadata: { source: 'slap', actorId: actor.id, direction },
+      });
+    }
 
     const soundId = this.pickRandomSoundId();
 
@@ -185,6 +226,8 @@ export class SlapSystem {
       direction,
       soundId,
       cooldownMs: this.cooldownMs,
+      stunApplied,
+      stunDurationMs: stunApplied ? this.stunDurationMs : 0,
       timestamp: now,
     };
 
@@ -193,10 +236,12 @@ export class SlapSystem {
 
   clearPlayer(playerId: string): void {
     this.lastSlapByPlayer.delete(playerId);
+    this.lastStunByVictim.delete(playerId);
   }
 
   clear(): void {
     this.lastSlapByPlayer.clear();
+    this.lastStunByVictim.clear();
     this.lastSoundId = null;
   }
 }

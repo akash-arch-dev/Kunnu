@@ -450,10 +450,14 @@ export interface SlapEvent {
   direction: FacingDirection;
   soundId: string | null;
   cooldownMs: number;
+  stunApplied: boolean;
+  stunDurationMs: number;
   timestamp: number;
 }
 
 // === RABBIT DANCE-BAND CELEBRATION ===
+
+export type RabbitBandAudioMode = 'stems' | 'arrangement' | 'none';
 
 export interface RabbitBandCelebrationEvent {
   roomCode: string;
@@ -461,7 +465,13 @@ export interface RabbitBandCelebrationEvent {
   cutById: string;
   cutByName: string;
   center: Vec2;
+  tableOrigin?: Vec2;
   trackId: string | null;
+  audioMode?: RabbitBandAudioMode;
+  stems?: Partial<Record<
+    'guitar' | 'piano' | 'drums' | 'trumpet' | 'saxophone' | 'violin' | 'accordion' | 'tambourine',
+    string
+  >>;
   startedAtServerTime: number;
   durationMs: number;
   timestamp: number;

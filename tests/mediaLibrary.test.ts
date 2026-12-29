@@ -113,12 +113,19 @@ describe('build-time media library discovery', () => {
     expect(afterRemove.dj.map((x: { filename: string }) => x.filename)).toEqual(['track-b.wav']);
   });
 
-  it('discovers slap meme clips and birthday-band tracks safely', () => {
+  it('discovers slap meme clips, birthday-band arrangements, and 8 instrument stem folders safely', () => {
     const root = createTempMediaRoot();
     const slapDir = path.join(root, 'memes', 'slap');
     const bandDir = path.join(root, 'birthday-band');
+    const arrDir = path.join(bandDir, 'arrangement');
+    const guitarDir = path.join(bandDir, 'guitar');
+    const drumsDir = path.join(bandDir, 'drums');
+    const trumpetDir = path.join(bandDir, 'trumpet');
     fs.mkdirSync(slapDir, { recursive: true });
-    fs.mkdirSync(bandDir, { recursive: true });
+    fs.mkdirSync(arrDir, { recursive: true });
+    fs.mkdirSync(guitarDir, { recursive: true });
+    fs.mkdirSync(drumsDir, { recursive: true });
+    fs.mkdirSync(trumpetDir, { recursive: true });
 
     // Supported slap meme formats
     fs.writeFileSync(path.join(slapDir, 'slap-bonk.wav'), 'fake');
@@ -129,14 +136,23 @@ describe('build-time media library discovery', () => {
     fs.writeFileSync(path.join(slapDir, 'notes.txt'), 'nope');
     fs.writeFileSync(path.join(slapDir, 'clip.m4a'), 'unsupported');
 
-    // Supported birthday-band formats (.mp3/.wav/.ogg)
+    // Supported legacy top-level birthday-band formats (.mp3/.wav/.ogg/.m4a)
     fs.writeFileSync(path.join(bandDir, 'rabbit-march.mp3'), 'fake');
     fs.writeFileSync(path.join(bandDir, 'band-fanfare.ogg'), 'fake');
     fs.writeFileSync(path.join(bandDir, 'cheer.wav'), 'fake');
+    fs.writeFileSync(path.join(bandDir, 'groove.m4a'), 'fake');
     // Ignored band files
     fs.writeFileSync(path.join(bandDir, '.gitkeep'), '');
     fs.writeFileSync(path.join(bandDir, 'readme.md'), 'nope');
-    fs.writeFileSync(path.join(bandDir, 'unsupported.m4a'), 'unsupported');
+
+    // Arrangement subfolder
+    fs.writeFileSync(path.join(arrDir, 'full-mix.m4a'), 'fake');
+    fs.writeFileSync(path.join(arrDir, 'readme.txt'), 'nope');
+
+    // Instrument stems
+    fs.writeFileSync(path.join(guitarDir, 'rhythm.wav'), 'fake');
+    fs.writeFileSync(path.join(drumsDir, 'beat.mp3'), 'fake');
+    fs.writeFileSync(path.join(trumpetDir, 'fanfare.ogg'), 'fake');
 
     const lib = discoverMediaLibrary(root);
     expect(lib.memes.slap.map((i: { filename: string }) => i.filename)).toEqual([
@@ -147,11 +163,31 @@ describe('build-time media library discovery', () => {
     expect(lib.birthdayBand.map((i: { filename: string }) => i.filename)).toEqual([
       'band-fanfare.ogg',
       'cheer.wav',
+      'groove.m4a',
       'rabbit-march.mp3',
     ]);
+    expect(lib.birthdayBandArrangement.map((i: { filename: string }) => i.filename)).toEqual([
+      'full-mix.m4a',
+    ]);
+    expect(lib.birthdayBandStems.guitar.map((i: { filename: string }) => i.filename)).toEqual([
+      'rhythm.wav',
+    ]);
+    expect(lib.birthdayBandStems.drums.map((i: { filename: string }) => i.filename)).toEqual([
+      'beat.mp3',
+    ]);
+    expect(lib.birthdayBandStems.trumpet.map((i: { filename: string }) => i.filename)).toEqual([
+      'fanfare.ogg',
+    ]);
+    expect(lib.birthdayBandStems.piano).toEqual([]);
+    expect(lib.birthdayBandStems.saxophone).toEqual([]);
+    expect(lib.birthdayBandStems.violin).toEqual([]);
+    expect(lib.birthdayBandStems.accordion).toEqual([]);
+    expect(lib.birthdayBandStems.tambourine).toEqual([]);
 
     const ts = renderMediaManifestTs(lib);
     expect(ts).toContain('export const MEME_SLAP_ITEMS');
     expect(ts).toContain('export const BIRTHDAY_BAND_MEDIA_ITEMS');
+    expect(ts).toContain('export const BIRTHDAY_BAND_ARRANGEMENTS');
+    expect(ts).toContain('export const BIRTHDAY_BAND_STEMS');
   });
 });

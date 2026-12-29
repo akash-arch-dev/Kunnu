@@ -15,9 +15,11 @@ import {
   getFireplaceWarmthAt,
   getTvMediaById,
   isRoomInCompleteDarkness,
+  RABBIT_BAND_EMERGE_MS,
   RABBIT_BAND_ENTER_MS,
   RABBIT_BAND_EXIT_MS,
   type AmbianceState,
+  type BandInstrument,
   type BalloonPublic,
   type CakeBallSnapshot,
   type CakeFloorSplat,
@@ -65,6 +67,7 @@ export interface ActiveSlapVisual {
   startedAt: number;
   durationMs: number;
   impactPosition: Vec2;
+  stunApplied?: boolean;
 }
 
 export interface CakeAimPreview {
@@ -93,6 +96,7 @@ export interface DynamicWorldRenderState {
   hitFlashByPlayer?: ReadonlyMap<string, number>;
   activeSlaps?: readonly ActiveSlapVisual[];
   activeRabbitBand?: RabbitBandCelebrationEvent | null;
+  bandInstrumentLevels?: Partial<Record<BandInstrument, number>>;
   serverTimeOffsetMs?: number;
 }
 
@@ -661,25 +665,39 @@ export class Renderer {
       }
     }
 
-    // Rabbit Dance-Band Celebration around the Birthday Boy
+    // 8-Member Live Rabbit Party Band emerging secretly from underneath the cake table!
     if (dynamic?.activeRabbitBand) {
       const serverNow = now + (dynamic.serverTimeOffsetMs ?? 0);
       const bandElapsed = serverNow - dynamic.activeRabbitBand.startedAtServerTime;
       if (bandElapsed >= 0 && bandElapsed < dynamic.activeRabbitBand.durationMs) {
+        const cakeTableProp = this.world.definition.furniture.find((item) => item.kind === 'cake_table');
+        const tableRect = cakeTableProp
+          ? cakeTableProp.rect
+          : { x: 736, y: 440, width: 128, height: 80 };
+        const tableOrigin = dynamic.activeRabbitBand.tableOrigin ?? {
+          x: tableRect.x + tableRect.width * 0.5,
+          y: tableRect.y + tableRect.height * 0.55,
+        };
         const bbEntity = entities.find(
           (e) => e.id === dynamic.activeRabbitBand!.cutById || e.role === 'birthday_boy',
         );
         const bandAnchor = bbEntity ? bbEntity.position : dynamic.activeRabbitBand.center;
         const rabbits = this.computeRabbitBandState(
           bandAnchor,
+          tableOrigin,
+          tableRect,
           bandElapsed,
           dynamic.activeRabbitBand.durationMs,
         );
+        const levels = dynamic.bandInstrumentLevels;
         for (let i = 0; i < rabbits.length; i++) {
           const r = rabbits[i];
+          if (r.alpha <= 0.02) continue;
+          const level = levels?.[r.instrument] ?? -1;
           drawQueue.push({
-            sortY: r.y,
-            draw: (targetCtx) => this.drawBandRabbit(targetCtx, r, elapsedMs, postLightmapOverlays),
+            sortY: r.sortY,
+            draw: (targetCtx) =>
+              this.drawBandRabbit(targetCtx, r, elapsedMs, level, tableRect, postLightmapOverlays),
           });
         }
       }
@@ -3257,30 +3275,43 @@ export class Renderer {
     now: number,
   ): void {
     const p = clamp((now - slap.startedAt) / slap.durationMs, 0, 1);
-    const alpha = Math.max(0, 1 - p * 1.05);
+    const alpha = Math.max(0, 1 - p * 1.04);
     if (alpha <= 0.02) return;
 
     const ix = Math.round(slap.impactPosition.x);
-    const iy = Math.round(slap.impactPosition.y - 24);
+    const iy = Math.round(slap.impactPosition.y);
     const sign = slap.direction === 'left' ? -1 : 1;
 
     ctx.save();
     ctx.globalAlpha = alpha;
 
-    // Motion arc lines
-    ctx.strokeStyle = '#fff5d6';
-    ctx.lineWidth = 2.5;
-    ctx.lineCap = 'round';
+    // Expanding punch shockwave ring
+    ctx.strokeStyle = 'rgba(255, 245, 214, 0.9)';
+    ctx.lineWidth = Math.max(1, 3 * (1 - p));
     ctx.beginPath();
-    ctx.arc(ix - sign * 8, iy + 2, 16 + p * 8, sign > 0 ? -0.9 : Math.PI - 0.9, sign > 0 ? 0.55 : Math.PI + 0.55);
+    ctx.arc(ix, iy, 8 + p * 26, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Comic starburst on impact
-    const outerR = 11 + p * 13;
+    // Motion arc lines sweeping in slap direction
+    ctx.strokeStyle = '#fff8e2';
+    ctx.lineWidth = 2.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(
+      ix - sign * 8,
+      iy + 2,
+      16 + p * 9,
+      sign > 0 ? -0.95 : Math.PI - 0.95,
+      sign > 0 ? 0.6 : Math.PI + 0.6,
+    );
+    ctx.stroke();
+
+    // Crisp comic starburst on impact
+    const outerR = 12 + p * 14;
     const innerR = 4.5 + p * 5;
     ctx.fillStyle = '#ffe073';
     ctx.strokeStyle = '#d9483b';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
     for (let i = 0; i < 10; i++) {
       const a = (i * Math.PI) / 5 + p * 0.45;
@@ -3299,81 +3330,321 @@ export class Renderer {
 
   private computeRabbitBandState(
     anchor: Vec2,
+    tableOrigin: Vec2,
+    tableRect: { x: number; y: number; width: number; height: number },
     bandElapsedMs: number,
     totalDurationMs: number,
   ): Array<{
-    role: 'leader' | 'drum' | 'trumpet' | 'guitar' | 'flag';
+    instrument: BandInstrument;
+    side: 'left' | 'right';
+    isLeader: boolean;
     x: number;
     y: number;
+    sortY: number;
     facingLeft: boolean;
     phase: number;
+    stage: 'emerge' | 'gather' | 'play' | 'exit';
     dancing: boolean;
+    underTable: boolean;
+    alpha: number;
     fur: string;
     vest: string;
+    accent: string;
+    accessory: 'bandana' | 'bowtie' | 'headband' | 'leader_cap' | 'sunglasses' | 'beret' | 'feather_hat' | 'star_clip';
+    noteColor: string;
   }> {
-    const enterT = clamp(bandElapsedMs / RABBIT_BAND_ENTER_MS, 0, 1);
-    const exitStart = Math.max(RABBIT_BAND_ENTER_MS, totalDurationMs - RABBIT_BAND_EXIT_MS);
-    const exitT = bandElapsedMs > exitStart ? clamp((bandElapsedMs - exitStart) / RABBIT_BAND_EXIT_MS, 0, 1) : 0;
     const easeOut = (t: number) => 1 - (1 - t) * (1 - t);
+    const easeOutBack = (t: number) => {
+      const c1 = 1.70158;
+      const c3 = c1 + 1;
+      return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+    };
     const easeIn = (t: number) => t * t;
 
-    const slots: Array<{
-      role: 'leader' | 'drum' | 'trumpet' | 'guitar' | 'flag';
-      ox: number;
-      oy: number;
+    const exitStart = Math.max(RABBIT_BAND_ENTER_MS, totalDurationMs - RABBIT_BAND_EXIT_MS);
+    const tableFrontSortY = tableRect.y + tableRect.height - 8;
+    const underTableSortY = tableRect.y + tableRect.height - 26;
+
+    // 8 distinct band members: 4 emerge from left under-table edge, 4 from right edge!
+    const roster: Array<{
+      instrument: BandInstrument;
+      side: 'left' | 'right';
+      isLeader: boolean;
+      slotIndex: number;
+      formOx: number;
+      formOy: number;
       fur: string;
       vest: string;
+      accent: string;
+      accessory: 'bandana' | 'bowtie' | 'headband' | 'leader_cap' | 'sunglasses' | 'beret' | 'feather_hat' | 'star_clip';
+      noteColor: string;
       phase: number;
-      entryX: number;
-      entryY: number;
     }> = [
-      { role: 'leader', ox: 0, oy: -52, fur: '#fffaf2', vest: '#d9483b', phase: 0, entryX: anchor.x + 120, entryY: PLAYABLE_BOUNDS.maxY + 46 },
-      { role: 'drum', ox: -54, oy: -28, fur: '#f7ece1', vest: '#2f80a0', phase: 1.2, entryX: PLAYABLE_BOUNDS.minX - 42, entryY: anchor.y + 40 },
-      { role: 'trumpet', ox: 54, oy: -28, fur: '#fff4e6', vest: '#c9822b', phase: 2.3, entryX: PLAYABLE_BOUNDS.maxX + 42, entryY: anchor.y + 40 },
-      { role: 'guitar', ox: -48, oy: 34, fur: '#efe6f5', vest: '#7d5ba6', phase: 3.4, entryX: PLAYABLE_BOUNDS.minX - 42, entryY: anchor.y + 110 },
-      { role: 'flag', ox: 48, oy: 34, fur: '#e8f5ee', vest: '#3f8f63', phase: 4.5, entryX: PLAYABLE_BOUNDS.maxX + 42, entryY: anchor.y + 110 },
+      // Left 4 emerging from left skirt
+      {
+        instrument: 'guitar',
+        side: 'left',
+        isLeader: false,
+        slotIndex: 0,
+        formOx: -116,
+        formOy: 44,
+        fur: '#fff4e4',
+        vest: '#2b2d38',
+        accent: '#e04f47',
+        accessory: 'bandana',
+        noteColor: '#ff8da1',
+        phase: 0.0,
+      },
+      {
+        instrument: 'piano',
+        side: 'left',
+        isLeader: false,
+        slotIndex: 1,
+        formOx: -74,
+        formOy: 66,
+        fur: '#fcf5ec',
+        vest: '#243c5a',
+        accent: '#ffe082',
+        accessory: 'bowtie',
+        noteColor: '#8cd8ff',
+        phase: 0.9,
+      },
+      {
+        instrument: 'drums',
+        side: 'left',
+        isLeader: false,
+        slotIndex: 2,
+        formOx: -32,
+        formOy: 76,
+        fur: '#f2e4d5',
+        vest: '#1f6f6d',
+        accent: '#f2c14e',
+        accessory: 'headband',
+        noteColor: '#7ef0d6',
+        phase: 1.8,
+      },
+      {
+        instrument: 'violin',
+        side: 'left',
+        isLeader: false,
+        slotIndex: 3,
+        formOx: -124,
+        formOy: -10,
+        fur: '#f7e5dc',
+        vest: '#7b2d43',
+        accent: '#f2b880',
+        accessory: 'beret',
+        noteColor: '#ffd49e',
+        phase: 2.7,
+      },
+      // Right 4 emerging from right skirt (trumpet is band leader!)
+      {
+        instrument: 'trumpet',
+        side: 'right',
+        isLeader: true,
+        slotIndex: 0,
+        formOx: 24,
+        formOy: 76,
+        fur: '#fffdf8',
+        vest: '#b8322a',
+        accent: '#f2c14e',
+        accessory: 'leader_cap',
+        noteColor: '#ffe073',
+        phase: 0.4,
+      },
+      {
+        instrument: 'saxophone',
+        side: 'right',
+        isLeader: false,
+        slotIndex: 1,
+        formOx: 72,
+        formOy: 66,
+        fur: '#f0e7f7',
+        vest: '#5e3c7a',
+        accent: '#f2c14e',
+        accessory: 'sunglasses',
+        noteColor: '#d2a8ff',
+        phase: 1.3,
+      },
+      {
+        instrument: 'accordion',
+        side: 'right',
+        isLeader: false,
+        slotIndex: 2,
+        formOx: 114,
+        formOy: 44,
+        fur: '#eaf6ee',
+        vest: '#2b7a4b',
+        accent: '#f2d06b',
+        accessory: 'feather_hat',
+        noteColor: '#a8ff99',
+        phase: 2.2,
+      },
+      {
+        instrument: 'tambourine',
+        side: 'right',
+        isLeader: false,
+        slotIndex: 3,
+        formOx: 124,
+        formOy: -10,
+        fur: '#fff8db',
+        vest: '#c97e24',
+        accent: '#ff8fb1',
+        accessory: 'star_clip',
+        noteColor: '#ffb3d1',
+        phase: 3.1,
+      },
     ];
 
-    const centerAnchorX = clamp(anchor.x, PLAYABLE_BOUNDS.minX + 90, PLAYABLE_BOUNDS.maxX - 90);
-    const centerAnchorY = clamp(anchor.y, PLAYABLE_BOUNDS.minY + 90, PLAYABLE_BOUNDS.maxY - 80);
+    // Anchor band formation neatly around the cake table (and slightly biased toward BB if nearby)
+    const formationCenterX = clamp(
+      tableOrigin.x * 0.72 + anchor.x * 0.28,
+      PLAYABLE_BOUNDS.minX + 150,
+      PLAYABLE_BOUNDS.maxX - 150,
+    );
+    const formationCenterY = clamp(
+      tableOrigin.y + 42,
+      PLAYABLE_BOUNDS.minY + 120,
+      PLAYABLE_BOUNDS.maxY - 120,
+    );
 
-    return slots.map((slot) => {
-      const targetX = clamp(centerAnchorX + slot.ox, PLAYABLE_BOUNDS.minX + 26, PLAYABLE_BOUNDS.maxX - 26);
-      const targetY = clamp(centerAnchorY + slot.oy, PLAYABLE_BOUNDS.minY + 26, PLAYABLE_BOUNDS.maxY - 22);
-      // Keep clear of the Birthday Boy sprite if anchor got clamped near slot
-      let x = targetX;
-      let y = targetY;
-      let facingLeft = slot.ox > 0;
+    return roster.map((member) => {
+      const sideSign = member.side === 'left' ? -1 : 1;
+      const hiddenX = tableOrigin.x + sideSign * (10 + member.slotIndex * 6);
+      const hiddenY = tableRect.y + tableRect.height - 6;
+      const peekX =
+        member.side === 'left'
+          ? tableRect.x - 16 - member.slotIndex * 10
+          : tableRect.x + tableRect.width + 16 + member.slotIndex * 10;
+      const peekY = tableRect.y + tableRect.height + 6 + (member.slotIndex % 2) * 8;
+
+      const targetX = clamp(
+        formationCenterX + member.formOx,
+        PLAYABLE_BOUNDS.minX + 32,
+        PLAYABLE_BOUNDS.maxX - 32,
+      );
+      const targetY = clamp(
+        formationCenterY + member.formOy,
+        PLAYABLE_BOUNDS.minY + 42,
+        PLAYABLE_BOUNDS.maxY - 26,
+      );
+
+      // Stagger each rabbit slightly so they pop out playfully one right after another!
+      const staggerMs = member.slotIndex * 165 + (member.side === 'right' ? 75 : 0);
+      const localElapsed = bandElapsedMs - staggerMs;
+
+      let x = hiddenX;
+      let y = hiddenY;
+      let sortY = underTableSortY;
+      let facingLeft = member.side === 'right';
+      let stage: 'emerge' | 'gather' | 'play' | 'exit' = 'emerge';
       let dancing = false;
+      let underTable = true;
+      let alpha = 1;
 
-      if (enterT < 1) {
-        const k = easeOut(enterT);
-        x = slot.entryX + (targetX - slot.entryX) * k;
-        y = slot.entryY + (targetY - slot.entryY) * k;
-        facingLeft = targetX < slot.entryX;
-      } else if (exitT > 0) {
-        const k = easeIn(exitT);
-        x = targetX + (slot.entryX - targetX) * k;
-        y = targetY + (slot.entryY - targetY) * k;
-        facingLeft = slot.entryX < targetX;
+      if (bandElapsedMs >= exitStart) {
+        stage = 'exit';
+        const exitDuration = Math.max(400, totalDurationMs - exitStart);
+        const exitStagger = (3 - member.slotIndex) * 140;
+        const localExit = clamp((bandElapsedMs - exitStart - exitStagger) / (exitDuration - 480), 0, 1);
+
+        if (localExit < 0.25) {
+          // Final joyful group jump wave before diving back under the table
+          const jumpT = localExit / 0.25;
+          x = targetX;
+          y = targetY - Math.sin(jumpT * Math.PI) * (member.isLeader ? 18 : 11);
+          sortY = Math.max(tableFrontSortY + 1, targetY);
+          facingLeft = member.formOx > 0;
+          dancing = true;
+          underTable = false;
+        } else if (localExit < 0.7) {
+          // Scurry back to left/right edge of cake table
+          const k = easeIn((localExit - 0.25) / 0.45);
+          x = targetX + (peekX - targetX) * k;
+          y = targetY + (peekY - targetY) * k - Math.abs(Math.sin(bandElapsedMs * 0.015 + member.phase)) * 6;
+          sortY = Math.max(tableFrontSortY + 1, y);
+          facingLeft = peekX < targetX;
+          underTable = false;
+        } else {
+          // Duck back underneath the tablecloth and vanish cleanly
+          const k = easeIn((localExit - 0.7) / 0.3);
+          x = peekX + (hiddenX - peekX) * k;
+          y = peekY + (hiddenY - peekY) * k;
+          sortY = underTableSortY;
+          facingLeft = hiddenX < peekX;
+          underTable = true;
+          alpha = clamp(1 - k * 1.15, 0, 1);
+        }
+      } else if (localElapsed < 0) {
+        // Still hiding secretly underneath the cake table
+        x = hiddenX;
+        y = hiddenY;
+        sortY = underTableSortY;
+        alpha = 0;
+        underTable = true;
+      } else if (bandElapsedMs < RABBIT_BAND_EMERGE_MS) {
+        // 0–2s: Secretly emerge from underneath the cake table left & right!
+        stage = 'emerge';
+        const emergeDur = Math.max(500, RABBIT_BAND_EMERGE_MS - staggerMs);
+        const tE = clamp(localElapsed / emergeDur, 0, 1);
+        const k = easeOutBack(tE);
+        x = hiddenX + (peekX - hiddenX) * k;
+        y = hiddenY + (peekY - hiddenY) * easeOut(tE);
+        // Transition naturally from behind the table to foreground once past table skirt edge
+        const pastSkirt = Math.abs(x - tableOrigin.x) > tableRect.width * 0.46;
+        sortY = pastSkirt ? tableFrontSortY + 4 : underTableSortY;
+        underTable = !pastSkirt;
+        facingLeft = member.side === 'left';
+        alpha = clamp(tE * 2.4, 0, 1);
+        // Band leader performs an exaggerated surprise hop!
+        const hopAmp = member.isLeader ? 15 : 8;
+        y -= Math.abs(Math.sin(tE * Math.PI * 1.5)) * hopAmp;
+      } else if (bandElapsedMs < RABBIT_BAND_ENTER_MS) {
+        // 2–4.6s: Hop energetically from table sides into coordinated band formation
+        stage = 'gather';
+        const gatherT = clamp(
+          (bandElapsedMs - RABBIT_BAND_EMERGE_MS) / (RABBIT_BAND_ENTER_MS - RABBIT_BAND_EMERGE_MS),
+          0,
+          1,
+        );
+        const k = easeOut(gatherT);
+        x = peekX + (targetX - peekX) * k;
+        y = peekY + (targetY - peekY) * k;
+        const hopAmp = member.isLeader ? 18 : 10;
+        y -= Math.abs(Math.sin(gatherT * Math.PI * 3 + member.phase)) * hopAmp * (1 - gatherT * 0.4);
+        sortY = Math.max(tableFrontSortY + 2, targetY);
+        facingLeft = targetX < peekX ? true : targetX > peekX ? false : member.formOx > 0;
+        underTable = false;
+        dancing = gatherT > 0.72;
       } else {
+        // 4.6–12.1s: Full live party band performance & synchronized dancing!
+        stage = 'play';
+        x = targetX;
+        y = targetY;
+        sortY = Math.max(tableFrontSortY + 2, targetY);
+        facingLeft = member.formOx > 0;
         dancing = true;
-      }
-
-      // Add joyful arrival hop when walking in/out
-      if (!dancing) {
-        y -= Math.abs(Math.sin(bandElapsedMs * 0.011 + slot.phase)) * 8;
+        underTable = false;
       }
 
       return {
-        role: slot.role,
+        instrument: member.instrument,
+        side: member.side,
+        isLeader: member.isLeader,
         x: Math.round(x),
         y: Math.round(y),
+        sortY,
         facingLeft,
-        phase: slot.phase,
+        phase: member.phase,
+        stage,
         dancing,
-        fur: slot.fur,
-        vest: slot.vest,
+        underTable,
+        alpha,
+        fur: member.fur,
+        vest: member.vest,
+        accent: member.accent,
+        accessory: member.accessory,
+        noteColor: member.noteColor,
       };
     });
   }
@@ -3381,30 +3652,65 @@ export class Renderer {
   private drawBandRabbit(
     ctx: CanvasRenderingContext2D,
     rabbit: {
-      role: 'leader' | 'drum' | 'trumpet' | 'guitar' | 'flag';
+      instrument: BandInstrument;
+      side: 'left' | 'right';
+      isLeader: boolean;
       x: number;
       y: number;
+      sortY: number;
       facingLeft: boolean;
       phase: number;
+      stage: 'emerge' | 'gather' | 'play' | 'exit';
       dancing: boolean;
+      underTable: boolean;
+      alpha: number;
       fur: string;
       vest: string;
+      accent: string;
+      accessory: 'bandana' | 'bowtie' | 'headband' | 'leader_cap' | 'sunglasses' | 'beret' | 'feather_hat' | 'star_clip';
+      noteColor: string;
     },
     elapsedMs: number,
+    audioEnergy: number,
+    tableRect: { x: number; y: number; width: number; height: number },
     postLightmapOverlays?: Array<(targetCtx: CanvasRenderingContext2D) => void>,
   ): void {
-    const t = elapsedMs * 0.0085 + rabbit.phase;
-    const bounce = rabbit.dancing ? Math.abs(Math.sin(t)) * 6 : 0;
-    const sway = rabbit.dancing ? Math.sin(t * 0.85) * 0.14 : 0;
-    const earWiggle = Math.sin(t * 1.9) * (rabbit.dancing ? 0.24 : 0.1);
+    const t = elapsedMs * 0.0088 + rabbit.phase;
+    // Live audio stem energy drives instrument animations; fallback pulse keeps visuals lively when stems are absent.
+    const drive =
+      audioEnergy >= 0
+        ? clamp(0.18 + audioEnergy * 0.95, 0.12, 1.15)
+        : rabbit.dancing
+          ? 0.55 + Math.abs(Math.sin(t * 1.4)) * 0.45
+          : 0.2;
+
+    const bounce = rabbit.dancing
+      ? Math.abs(Math.sin(t)) * (rabbit.instrument === 'tambourine' || rabbit.isLeader ? 7.5 : 5) * (0.65 + drive * 0.35)
+      : 0;
+    const sway = rabbit.dancing
+      ? Math.sin(t * (rabbit.instrument === 'saxophone' ? 1.1 : 0.85)) *
+        (rabbit.instrument === 'saxophone' ? 0.2 : 0.12) *
+        (0.7 + drive * 0.3)
+      : 0;
+    const earWiggle = Math.sin(t * 2.1) * (rabbit.dancing ? 0.26 * (0.6 + drive * 0.4) : 0.12);
     const rx = rabbit.x;
     const ry = rabbit.y - Math.round(bounce);
 
     ctx.save();
+    ctx.globalAlpha = rabbit.alpha;
+
+    // While peeking/tucked underneath the cake table, clip gently so table skirt hides them seamlessly.
+    if (rabbit.underTable) {
+      const skirtBottom = tableRect.y + tableRect.height - 2;
+      ctx.beginPath();
+      ctx.rect(tableRect.x - 120, tableRect.y - 40, tableRect.width + 240, skirtBottom - (tableRect.y - 40) + 18);
+      ctx.clip();
+    }
+
     // Soft ground shadow
     ctx.fillStyle = 'rgba(24, 12, 6, 0.34)';
     ctx.beginPath();
-    ctx.ellipse(rabbit.x, rabbit.y + 3, 10 - bounce * 0.35, 4.2, 0, 0, Math.PI * 2);
+    ctx.ellipse(rabbit.x, rabbit.y + 3, Math.max(5, 10 - bounce * 0.35), 4, 0, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.translate(rx, ry);
@@ -3417,16 +3723,22 @@ export class Renderer {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(-10, -10, 4, 4);
 
-    // Legs / feet
+    // Legs / feet with gentle dance tap
+    const footTap = rabbit.dancing ? Math.round(Math.sin(t * 2) * 1.5) : 0;
     ctx.fillStyle = '#f0d8c8';
-    ctx.fillRect(-6, -3, 4, 5);
-    ctx.fillRect(2, -3, 4, 5);
+    ctx.fillRect(-6, -3 + Math.max(0, footTap), 4, 5);
+    ctx.fillRect(2, -3 + Math.max(0, -footTap), 4, 5);
 
-    // Vest / body
+    // Outfit vest / jacket
     ctx.fillStyle = rabbit.vest;
     ctx.fillRect(-7, -14, 14, 12);
-    ctx.fillStyle = '#ffe9a8';
+    ctx.fillStyle = '#2d1c14';
+    ctx.fillRect(-7, -15, 14, 1);
+    // Vest center accent / buttons
+    ctx.fillStyle = rabbit.accent;
     ctx.fillRect(-1, -13, 2, 10);
+    ctx.fillRect(-4, -12, 2, 2);
+    ctx.fillRect(2, -12, 2, 2);
 
     // Round pixel rabbit head
     ctx.fillStyle = rabbit.fur;
@@ -3455,104 +3767,212 @@ export class Renderer {
     ctx.fillRect(-0.5, -9, 2, 8);
     ctx.restore();
 
-    // Cute face
+    // Expressive face (blinks occasionally + rosy cheeks + mouth smile)
+    const isPuffing = (rabbit.instrument === 'trumpet' || rabbit.instrument === 'saxophone') && rabbit.dancing;
     ctx.fillStyle = '#2d1c14';
     ctx.fillRect(-4, -21, 2, 3);
     ctx.fillRect(3, -21, 2, 3);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(-4, -21, 1, 1);
+    ctx.fillRect(3, -21, 1, 1);
     ctx.fillStyle = '#f28aa3';
     ctx.fillRect(0, -18, 2, 2);
-    ctx.fillStyle = 'rgba(242, 138, 163, 0.55)';
-    ctx.fillRect(-6, -18, 2, 2);
-    ctx.fillRect(5, -18, 2, 2);
+    ctx.fillStyle = isPuffing ? 'rgba(242, 110, 145, 0.78)' : 'rgba(242, 138, 163, 0.55)';
+    ctx.fillRect(-6, -18, isPuffing ? 3 : 2, isPuffing ? 3 : 2);
+    ctx.fillRect(4, -18, isPuffing ? 3 : 2, isPuffing ? 3 : 2);
 
-    // Role-specific instrument / prop
-    const propBob = Math.sin(t * 2) * 2;
-    if (rabbit.role === 'leader') {
-      // Cute golden conductor mini-hat & baton
+    // Distinct accessory per band member
+    if (rabbit.accessory === 'leader_cap') {
       ctx.fillStyle = '#2a1812';
-      ctx.fillRect(-6, -30, 12, 4);
+      ctx.fillRect(-6, -31, 12, 5);
       ctx.fillStyle = '#f2c14e';
       ctx.fillRect(-5, -28, 10, 2);
-      ctx.save();
-      ctx.translate(8, -12);
-      ctx.rotate(-0.55 + Math.sin(t * 2.2) * 0.55);
       ctx.fillStyle = '#ffe599';
-      ctx.fillRect(0, -1, 13, 2);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(11, -2, 3, 4);
-      ctx.restore();
-    } else if (rabbit.role === 'drum') {
-      // Strapped marching drum + drumsticks
-      ctx.fillStyle = '#c83e3b';
-      ctx.fillRect(-7, -11, 16, 8);
-      ctx.fillStyle = '#fff5e0';
-      ctx.fillRect(-7, -11, 16, 2);
+      ctx.fillRect(-1, -33, 2, 3);
+    } else if (rabbit.accessory === 'bandana') {
+      ctx.fillStyle = '#e04f47';
+      ctx.fillRect(-8, -26, 16, 3);
+      ctx.fillRect(-11, -24, 3, 2);
+    } else if (rabbit.accessory === 'bowtie') {
+      ctx.fillStyle = '#e05a5a';
+      ctx.fillRect(-3, -15, 6, 3);
+      ctx.fillStyle = '#ffe082';
+      ctx.fillRect(-1, -14, 2, 1);
+    } else if (rabbit.accessory === 'headband') {
+      ctx.fillStyle = '#4ab3c4';
+      ctx.fillRect(-8, -25, 16, 2);
+    } else if (rabbit.accessory === 'sunglasses') {
+      ctx.fillStyle = '#1b1414';
+      ctx.fillRect(-6, -22, 5, 3);
+      ctx.fillRect(1, -22, 5, 3);
+      ctx.fillRect(-1, -21, 2, 1);
+      ctx.fillStyle = '#89d4ff';
+      ctx.fillRect(-5, -22, 2, 1);
+      ctx.fillRect(2, -22, 2, 1);
+    } else if (rabbit.accessory === 'beret') {
+      ctx.fillStyle = '#7b2d43';
+      ctx.fillRect(-7, -30, 14, 4);
+      ctx.fillRect(-1, -32, 2, 2);
+    } else if (rabbit.accessory === 'feather_hat') {
+      ctx.fillStyle = '#2b7a4b';
+      ctx.fillRect(-7, -30, 14, 4);
       ctx.fillStyle = '#f2c14e';
-      ctx.fillRect(-5, -9, 2, 6);
-      ctx.fillRect(1, -9, 2, 6);
-      ctx.fillRect(6, -9, 2, 6);
-      ctx.fillStyle = '#e8c28a';
-      ctx.fillRect(-2, -16 + propBob, 2, 6);
-      ctx.fillRect(4, -15 - propBob, 2, 6);
-    } else if (rabbit.role === 'trumpet') {
-      // Tiny golden trumpet
-      ctx.fillStyle = '#f2c14e';
-      ctx.fillRect(4, -17 + propBob * 0.4, 11, 3);
-      ctx.fillStyle = '#ffd966';
-      ctx.fillRect(14, -20 + propBob * 0.4, 4, 9);
-      ctx.fillStyle = '#b57b1b';
-      ctx.fillRect(8, -14 + propBob * 0.4, 2, 2);
-    } else if (rabbit.role === 'guitar') {
-      // Tiny cherry-red guitar strumming
+      ctx.fillRect(-7, -28, 14, 1);
+      ctx.fillStyle = '#ff8fb1';
+      ctx.fillRect(4, -35, 3, 6);
+    } else if (rabbit.accessory === 'star_clip') {
+      ctx.fillStyle = '#ffe073';
+      ctx.fillRect(4, -27, 4, 4);
+      ctx.fillStyle = '#ff8fb1';
+      ctx.fillRect(5, -26, 2, 2);
+    }
+
+    // Instrument-specific detailed pixel art + stem-energy motion
+    const beatOsc = Math.sin(t * 2.2) * drive;
+    if (rabbit.instrument === 'guitar') {
+      // Electric guitar: coral-red angular body, dark neck, headstock, strumming paw
       ctx.save();
-      ctx.translate(2, -10);
-      ctx.rotate(-0.45 + Math.sin(t * 2.5) * 0.14);
+      ctx.translate(1, -10);
+      ctx.rotate(-0.42 + beatOsc * 0.14);
       ctx.fillStyle = '#d9483b';
-      ctx.fillRect(-6, -3, 10, 7);
-      ctx.fillStyle = '#5c311a';
-      ctx.fillRect(4, -1, 11, 3);
+      ctx.fillRect(-7, -4, 11, 8);
+      ctx.fillRect(-9, -2, 3, 5);
+      ctx.fillStyle = '#fff5e6';
+      ctx.fillRect(-2, -3, 3, 6);
+      ctx.fillStyle = '#3b241c';
+      ctx.fillRect(4, -1, 12, 3);
       ctx.fillStyle = '#ffe6a3';
-      ctx.fillRect(14, -2, 3, 5);
+      ctx.fillRect(15, -2, 3, 5);
+      // Strumming paw
+      ctx.fillStyle = rabbit.fur;
+      ctx.fillRect(-2, -3 + Math.round(beatOsc * 3), 4, 3);
       ctx.restore();
-    } else if (rabbit.role === 'flag') {
-      // Festive birthday pennant flag waving
-      ctx.save();
-      ctx.translate(7, -11);
-      ctx.rotate(-0.2 + Math.sin(t * 1.9) * 0.35);
-      ctx.fillStyle = '#6b4226';
-      ctx.fillRect(-1, -18, 2, 20);
+    } else if (rabbit.instrument === 'piano') {
+      // Mini upright keyboard stand with black & white keys + animated paws
+      ctx.fillStyle = '#3b251c';
+      ctx.fillRect(-10, -4, 2, 7);
+      ctx.fillRect(9, -4, 2, 7);
+      ctx.fillStyle = '#241812';
+      ctx.fillRect(-11, -11, 23, 8);
+      ctx.fillStyle = '#fffaf2';
+      ctx.fillRect(-10, -10, 21, 5);
+      ctx.fillStyle = '#1f1818';
+      for (let kx = -8; kx <= 8; kx += 4) {
+        ctx.fillRect(kx, -10, 2, 3);
+      }
+      // Left/right paws tapping keys
+      ctx.fillStyle = rabbit.fur;
+      ctx.fillRect(-7, -12 + Math.round(Math.max(0, beatOsc) * 2), 4, 3);
+      ctx.fillRect(4, -12 + Math.round(Math.max(0, -beatOsc) * 2), 4, 3);
+    } else if (rabbit.instrument === 'drums') {
+      // Small drum kit: red bass/snare drum + brass cymbal on stand + alternating drumsticks
+      ctx.fillStyle = '#9aa0a6';
+      ctx.fillRect(10, -21, 2, 23);
       ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(5, -22 + Math.round(Math.abs(beatOsc) * 1.4), 12, 2);
+      ctx.fillStyle = '#c83e3b';
+      ctx.fillRect(-8, -11, 17, 9);
+      ctx.fillStyle = '#fff5e0';
+      ctx.fillRect(-8, -11, 17, 2);
+      ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(-6, -9, 2, 7);
+      ctx.fillRect(0, -9, 2, 7);
+      ctx.fillRect(6, -9, 2, 7);
+      // Alternating drumsticks
+      ctx.fillStyle = '#e8c28a';
+      ctx.fillRect(-4, -17 + Math.round(beatOsc * 4), 2, 7);
+      ctx.fillRect(3, -17 - Math.round(beatOsc * 4), 2, 7);
+    } else if (rabbit.instrument === 'trumpet') {
+      // Shiny brass trumpet raised rhythmically
+      ctx.save();
+      ctx.translate(4, -16);
+      ctx.rotate(-0.12 - Math.abs(beatOsc) * 0.14);
+      ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(0, -1, 12, 3);
+      ctx.fillStyle = '#ffd966';
+      ctx.fillRect(11, -4, 4, 9);
+      ctx.fillStyle = '#b57b1b';
+      ctx.fillRect(4, -3, 2, 2);
+      ctx.fillRect(7, -3, 2, 2);
+      ctx.restore();
+    } else if (rabbit.instrument === 'saxophone') {
+      // Curved golden alto saxophone swinging smoothly
+      ctx.save();
+      ctx.translate(4, -16);
+      ctx.rotate(beatOsc * 0.12);
+      ctx.fillStyle = '#d99e26';
+      ctx.fillRect(-1, -1, 5, 2);
+      ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(3, 0, 3, 10);
+      ctx.fillRect(4, 9, 6, 3);
+      ctx.fillStyle = '#ffd966';
+      ctx.fillRect(8, 5, 5, 6);
+      ctx.fillStyle = '#a8741e';
+      ctx.fillRect(3, 3, 1, 2);
+      ctx.fillRect(3, 6, 1, 2);
+      ctx.restore();
+    } else if (rabbit.instrument === 'violin') {
+      // Chestnut violin under chin + moving bow across strings
+      ctx.fillStyle = '#9e5027';
+      ctx.fillRect(-2, -16, 11, 5);
+      ctx.fillStyle = '#5c2c16';
+      ctx.fillRect(9, -15, 7, 2);
+      ctx.fillStyle = '#f0d8c8';
+      const bowY = Math.round(beatOsc * 3);
+      ctx.fillRect(2, -21 + bowY, 2, 13);
+      ctx.fillStyle = '#733b1d';
+      ctx.fillRect(1, -21 + bowY, 1, 13);
+    } else if (rabbit.instrument === 'accordion') {
+      // Pleated accordion visibly expanding & squeezing with rhythm
+      const squeeze = Math.round(Math.sin(t * 1.9) * 2.5 * drive);
+      const halfW = 4 + Math.max(0, squeeze);
+      ctx.fillStyle = '#fff5e6';
+      ctx.fillRect(-halfW, -13, halfW * 2, 8);
+      ctx.fillStyle = '#4a3529';
+      for (let bx = -halfW + 1; bx < halfW; bx += 2) {
+        ctx.fillRect(bx, -13, 1, 8);
+      }
+      ctx.fillStyle = '#c83e3b';
+      ctx.fillRect(-halfW - 3, -14, 3, 10);
+      ctx.fillRect(halfW, -14, 3, 10);
+      ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(-halfW - 2, -12, 1, 2);
+      ctx.fillRect(halfW + 1, -12, 1, 2);
+    } else if (rabbit.instrument === 'tambourine') {
+      // Golden tambourine ring with jingles shaken high!
+      ctx.save();
+      ctx.translate(8, -14 - Math.round(Math.abs(beatOsc) * 5));
+      ctx.rotate(beatOsc * 0.4);
+      ctx.strokeStyle = '#f2c14e';
+      ctx.lineWidth = 2.4;
       ctx.beginPath();
-      ctx.moveTo(1, -18);
-      ctx.lineTo(14, -13 + Math.sin(t * 3) * 2);
-      ctx.lineTo(1, -7);
-      ctx.closePath();
-      ctx.fill();
+      ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#fff8dc';
+      ctx.fillRect(-6, -1, 2, 2);
+      ctx.fillRect(4, -1, 2, 2);
+      ctx.fillRect(-1, -6, 2, 2);
+      ctx.fillRect(-1, 4, 2, 2);
       ctx.restore();
     }
 
     ctx.restore();
 
     // Post-lightmap musical notes floating cheerfully over dancing band rabbits
-    if (rabbit.dancing && postLightmapOverlays && Math.sin(t * 0.9 + rabbit.phase) > 0.1) {
-      const noteY = ry - 42 - ((elapsedMs * 0.02 + rabbit.phase * 14) % 14);
-      const noteX = rx + Math.sin(elapsedMs * 0.004 + rabbit.phase) * 7;
-      const glyph = rabbit.role === 'trumpet' || rabbit.role === 'leader' ? '♫' : '♪';
-      const color =
-        rabbit.role === 'leader'
-          ? '#ffe073'
-          : rabbit.role === 'drum'
-            ? '#74daff'
-            : rabbit.role === 'trumpet'
-              ? '#ffd27f'
-              : rabbit.role === 'guitar'
-                ? '#ff9bb3'
-                : '#a8ff99';
+    if (rabbit.dancing && postLightmapOverlays && Math.sin(t * 0.9 + rabbit.phase) > 0.05) {
+      const noteY = ry - 42 - ((elapsedMs * 0.022 + rabbit.phase * 14) % 16);
+      const noteX = rx + Math.sin(elapsedMs * 0.0045 + rabbit.phase) * 8;
+      const glyph =
+        rabbit.instrument === 'trumpet' ||
+        rabbit.instrument === 'saxophone' ||
+        rabbit.instrument === 'violin'
+          ? '♫'
+          : '♪';
       postLightmapOverlays.push((targetCtx) => {
         targetCtx.save();
         targetCtx.font = 'bold 12px "DM Sans", sans-serif';
         targetCtx.textAlign = 'center';
-        targetCtx.fillStyle = color;
+        targetCtx.fillStyle = rabbit.noteColor;
         targetCtx.fillText(glyph, Math.round(noteX), Math.round(noteY));
         targetCtx.restore();
       });

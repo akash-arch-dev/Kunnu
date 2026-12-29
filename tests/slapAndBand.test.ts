@@ -2,10 +2,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { io as createClient, type Socket } from 'socket.io-client';
 import {
   BALLOON_COUNT,
+  EFFECT_SLAP_STUNNED,
   PARTY_ZONES,
   RABBIT_BAND_DURATION_MS,
   SLAP_COOLDOWN_MS,
   SLAP_RANGE,
+  SLAP_STUN_DURATION_MS,
+  SLAP_STUN_IMMUNITY_MS,
   type ClientToServerEvents,
   type MemeMediaItem,
   type Player,
@@ -161,6 +164,64 @@ describe('SlapSystem unit tests', () => {
     expect(singleSys.pickRandomSoundId()).toBe('meme_slap_1');
     expect(singleSys.pickRandomSoundId()).toBe('meme_slap_1');
   });
+
+  it('uses discovered slap meme clips by default (including hard-slap.mp3)', () => {
+    const sys = new SlapSystem();
+    const soundId = sys.pickRandomSoundId();
+    expect(soundId).toBeTruthy();
+    expect(soundId).toContain('meme_slap_');
+  });
+
+  it('applies ~300ms stun on first slap and prevents stun-lock while still firing rapid slaps', () => {
+    const clips: MemeMediaItem[] = [
+      { id: 'meme_slap_hard_slap', title: 'Hard Slap', filename: 'hard-slap.mp3', url: '/assets/media/memes/slap/hard-slap.mp3', ext: '.mp3' },
+    ];
+    const sys = new SlapSystem({ clips });
+    const victim = makePlayer({ id: 'v', position: { x: 200, y: 200 } });
+    const a1 = makePlayer({ id: 'a1', position: { x: 230, y: 200 } });
+    const a2 = makePlayer({ id: 'a2', position: { x: 170, y: 200 } });
+    const players = new Map([
+      [victim.id, victim],
+      [a1.id, a1],
+      [a2.id, a2],
+    ]);
+
+    const t0 = 5_000;
+    const first = sys.performSlap('MAIN', a1, players, victim.id, t0);
+    expect(first.ok).toBe(true);
+    if (first.ok) {
+      expect(first.data.soundId).toBe('meme_slap_hard_slap');
+      expect(first.data.stunApplied).toBe(true);
+      expect(first.data.stunDurationMs).toBe(SLAP_STUN_DURATION_MS);
+    }
+    expect(victim.stunnedUntil).toBe(t0 + SLAP_STUN_DURATION_MS);
+    expect(victim.statusEffects.some((e) => e.effectType === EFFECT_SLAP_STUNNED)).toBe(true);
+
+    // Second attacker slaps victim immediately within immunity window:
+    // MUST still succeed and return soundId, MUST NOT extend stun.
+    const t1 = t0 + 150;
+    const rapid = sys.performSlap('MAIN', a2, players, victim.id, t1);
+    expect(rapid.ok).toBe(true);
+    if (rapid.ok) {
+      expect(rapid.data.soundId).toBe('meme_slap_hard_slap');
+      expect(rapid.data.stunApplied).toBe(false);
+      expect(rapid.data.stunDurationMs).toBe(0);
+    }
+    expect(victim.stunnedUntil).toBe(t0 + SLAP_STUN_DURATION_MS);
+
+    // Once immunity expires, stun can be applied again
+    const t2 = t0 + SLAP_STUN_IMMUNITY_MS;
+    const later = sys.performSlap('MAIN', a2, players, victim.id, t2);
+    expect(later.ok).toBe(false); // a2 is still on 1.5s individual cooldown
+    const t3 = t0 + Math.max(SLAP_STUN_IMMUNITY_MS, SLAP_COOLDOWN_MS);
+    const afterImmunity = sys.performSlap('MAIN', a1, players, victim.id, t3);
+    expect(afterImmunity.ok).toBe(true);
+    if (afterImmunity.ok) {
+      expect(afterImmunity.data.stunApplied).toBe(true);
+      expect(afterImmunity.data.stunDurationMs).toBe(SLAP_STUN_DURATION_MS);
+    }
+    expect(victim.stunnedUntil).toBe(t3 + SLAP_STUN_DURATION_MS);
+  });
 });
 
 describe('RoomManager rabbit dance-band celebration', () => {
@@ -215,6 +276,9 @@ describe('RoomManager rabbit dance-band celebration', () => {
     expect(bandEvents).toHaveLength(1);
     expect(bandEvents[0].celebrationId).toBeTruthy();
     expect(bandEvents[0].durationMs).toBe(RABBIT_BAND_DURATION_MS);
+    expect(bandEvents[0].tableOrigin).toBeTruthy();
+    expect(['stems', 'arrangement', 'none']).toContain(bandEvents[0].audioMode);
+    expect(bandEvents[0].stems).toBeDefined();
 
     // Duplicate cut attempt must NOT trigger a second celebration
     const dupCut = manager.cutCake('s_bb');
@@ -341,5 +405,7 @@ describe('Socket.IO slap & rabbit band integration', () => {
     const bandEvt = await bandReceived;
     expect(bandEvt.cutById).toBe(created.data.playerId);
     expect(bandEvt.durationMs).toBe(RABBIT_BAND_DURATION_MS);
+    expect(bandEvt.tableOrigin).toBeTruthy();
+    expect(['stems', 'arrangement', 'none']).toContain(bandEvt.audioMode);
   });
 });

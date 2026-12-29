@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import {
+  BIRTHDAY_BAND_ARRANGEMENTS,
+  BIRTHDAY_BAND_INSTRUMENTS,
   BIRTHDAY_BAND_MEDIA_ITEMS,
+  BIRTHDAY_BAND_STEMS,
   BIRTHDAY_BOY_COLOR,
   CAKE_KNOCKBACK_DAMPING,
   COOLDOWN_BALLOON_POP_MS,
@@ -1318,9 +1321,32 @@ export class RoomManager {
       timestamp: now,
     });
 
-    // Trigger synchronized Rabbit Dance-Band celebration strictly once per successful BB cake cut.
-    const bandTrack =
-      BIRTHDAY_BAND_MEDIA_ITEMS.length > 0 ? BIRTHDAY_BAND_MEDIA_ITEMS[0] : null;
+    // Trigger synchronized 8-Rabbit Dance-Band celebration strictly once per successful BB cake cut.
+    const selectedStems: NonNullable<RabbitBandCelebrationEvent['stems']> = {};
+    let stemCount = 0;
+    for (const instrument of BIRTHDAY_BAND_INSTRUMENTS) {
+      const list = BIRTHDAY_BAND_STEMS[instrument];
+      if (list && list.length > 0) {
+        selectedStems[instrument] = list[0].id;
+        stemCount += 1;
+      }
+    }
+    const arrangementTrack =
+      BIRTHDAY_BAND_ARRANGEMENTS.length > 0
+        ? BIRTHDAY_BAND_ARRANGEMENTS[0]
+        : BIRTHDAY_BAND_MEDIA_ITEMS.length > 0
+          ? BIRTHDAY_BAND_MEDIA_ITEMS[0]
+          : null;
+    const audioMode: RabbitBandCelebrationEvent['audioMode'] =
+      stemCount > 0 ? 'stems' : arrangementTrack ? 'arrangement' : 'none';
+    const cakeTable = PARTY_ROOM_WORLD.furniture.find((item) => item.kind === 'cake_table');
+    const tableOrigin = cakeTable
+      ? {
+          x: Math.round((cakeTable.rect.x + cakeTable.rect.width * 0.5) * 100) / 100,
+          y: Math.round((cakeTable.rect.y + cakeTable.rect.height * 0.55) * 100) / 100,
+        }
+      : { x: 800, y: 484 };
+
     const celebration: RabbitBandCelebrationEvent = {
       roomCode: room.code,
       celebrationId: `rb_${crypto.randomBytes(6).toString('hex')}`,
@@ -1330,7 +1356,10 @@ export class RoomManager {
         x: Math.round(player.position.x * 100) / 100,
         y: Math.round(player.position.y * 100) / 100,
       },
-      trackId: bandTrack ? bandTrack.id : null,
+      tableOrigin,
+      trackId: arrangementTrack ? arrangementTrack.id : null,
+      audioMode,
+      stems: selectedStems,
       startedAtServerTime: now,
       durationMs: RABBIT_BAND_DURATION_MS,
       timestamp: now,

@@ -26,6 +26,10 @@ if (prevContent !== nextContent) {
   fs.writeFileSync(outputFile, nextContent, 'utf8');
 }
 
+const stemCount = Object.values(library.birthdayBandStems ?? {}).reduce(
+  (sum, list) => sum + list.length,
+  0,
+);
 console.log(
-  `[media-manifest] Generated manifest: ${library.tv.length} TV image(s), ${library.dj.length} DJ track(s), ${library.memes.slap.length} slap meme(s), ${library.birthdayBand.length} birthday-band track(s).`,
+  `[media-manifest] Generated manifest: ${library.tv.length} TV image(s), ${library.dj.length} DJ track(s), ${library.memes.slap.length} slap meme(s), ${library.birthdayBandArrangement.length} band arrangement(s), ${stemCount} band stem(s), ${library.birthdayBand.length} legacy band track(s).`,
 );

@@ -427,7 +427,7 @@ export function DjModal({
 
           <div className="border-t border-[#3b251a] pt-2.5">
             <div className="mb-1.5 flex items-center justify-between">
-              <span className="text-xs font-medium text-[#e6d2bf]">Meme Audio</span>
+              <span className="text-xs font-medium text-[#e6d2bf]">Slap &amp; Meme Audio</span>
               <button
                 type="button"
                 data-testid="btn-meme-audio-mute"
@@ -453,7 +453,7 @@ export function DjModal({
             </div>
             <label className="block text-xs text-[#cbb5a2]">
               <div className="mb-1 flex justify-between">
-                <span>Meme Volume</span>
+                <span>Slap &amp; Meme Volume</span>
                 <span className="font-mono tabular-nums">
                   {Math.round(audioSettings.memeVolume * 100)}%
                 </span>

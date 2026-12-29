@@ -1,28 +1,46 @@
-import {
-  MEME_SLAP_ITEMS,
-  SLAP_MEME_COOLDOWN_MS,
-  type MemeMediaItem,
-} from '@shared/index.ts';
+import { MEME_SLAP_ITEMS, type MemeMediaItem } from '@shared/index.ts';
+
+const MAX_ACTIVE_SLAP_VOICES = 10;
+
+interface ActiveSlapVoice {
+  el: HTMLAudioElement;
+  startedAt: number;
+  cleanup: () => void;
+}
 
 /**
- * Plays local slap meme audio files by manifest ID:
- * - Never streams audio over Socket.IO
- * - Non-interrupting & non-queueing (skips if a slap meme clip is already playing)
- * - Short cooldown guard (SLAP_MEME_COOLDOWN_MS)
- * - Separate volume & mute controls
+ * Polyphonic slap audio player:
+ * - Plays EVERY confirmed slap sound immediately (NO global cooldown or suppression!)
+ * - Supports overlapping slaps with a bounded voice pool (recycles oldest voice only if >10 overlap)
+ * - Preloads discovered manifest URLs for instant punchy impact
+ * - Never streams audio over Socket.IO; plays local manifest files by ID only
  * - Missing/broken files fail silently without interrupting gameplay
  */
 export class MemeAudioPlayer {
   private readonly itemsById = new Map<string, MemeMediaItem>();
-  private activeAudio: HTMLAudioElement | null = null;
-  private isPlaying = false;
-  private lastTriggerAt = 0;
+  private readonly activeVoices: ActiveSlapVoice[] = [];
+  private readonly preloaded = new Set<string>();
   private volume = 0.75;
   private muted = false;
 
   constructor() {
     for (const item of MEME_SLAP_ITEMS) {
       this.itemsById.set(item.id, item);
+    }
+  }
+
+  preload(): void {
+    if (typeof Audio === 'undefined') return;
+    for (const item of this.itemsById.values()) {
+      if (this.preloaded.has(item.id)) continue;
+      this.preloaded.add(item.id);
+      try {
+        const probe = new Audio(item.url);
+        probe.preload = 'auto';
+        probe.load();
+      } catch {
+        // Ignore preload errors in non-browser/restricted environments
+      }
     }
   }
 
@@ -34,12 +52,21 @@ export class MemeAudioPlayer {
     return this.muted;
   }
 
+  getActiveVoiceCount(): number {
+    return this.activeVoices.length;
+  }
+
   updateSettings(volume: number, muted: boolean): void {
     this.volume = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : this.volume));
     this.muted = Boolean(muted);
-    if (this.activeAudio) {
-      this.activeAudio.volume = this.muted ? 0 : this.volume;
-      this.activeAudio.muted = this.muted;
+    const effective = this.muted ? 0 : this.volume * 0.85;
+    for (const voice of this.activeVoices) {
+      try {
+        voice.el.volume = effective;
+        voice.el.muted = this.muted;
+      } catch {
+        // Ignore element errors
+      }
     }
   }
 
@@ -47,55 +74,65 @@ export class MemeAudioPlayer {
     if (!soundId) return false;
     if (this.muted || this.volume <= 0.01) return false;
     if (typeof Audio === 'undefined') return false;
-    const now = Date.now();
-    if (this.isPlaying) return false;
-    if (now - this.lastTriggerAt < SLAP_MEME_COOLDOWN_MS) return false;
 
     const item = this.itemsById.get(soundId);
     if (!item) return false;
 
+    // Enforce bounded voice pool by recycling only the oldest overlapping voice if saturated.
+    if (this.activeVoices.length >= MAX_ACTIVE_SLAP_VOICES) {
+      const oldest = this.activeVoices.shift();
+      oldest?.cleanup();
+    }
+
     try {
       const el = new Audio(item.url);
-      el.volume = this.volume;
+      el.volume = this.volume * 0.85;
       el.muted = this.muted;
       el.preload = 'auto';
-      this.activeAudio = el;
-      this.isPlaying = true;
-      this.lastTriggerAt = now;
 
-      const release = () => {
-        if (this.activeAudio === el) {
-          this.activeAudio = null;
-          this.isPlaying = false;
-        }
+      let cleaned = false;
+      const voice: ActiveSlapVoice = {
+        el,
+        startedAt: Date.now(),
+        cleanup: () => {
+          if (cleaned) return;
+          cleaned = true;
+          const idx = this.activeVoices.indexOf(voice);
+          if (idx >= 0) {
+            this.activeVoices.splice(idx, 1);
+          }
+          el.removeEventListener('ended', voice.cleanup);
+          el.removeEventListener('error', voice.cleanup);
+          try {
+            el.pause();
+            el.src = '';
+          } catch {
+            // ignore
+          }
+        },
       };
-      el.addEventListener('ended', release, { once: true });
-      el.addEventListener('error', release, { once: true });
+
+      this.activeVoices.push(voice);
+      el.addEventListener('ended', voice.cleanup, { once: true });
+      el.addEventListener('error', voice.cleanup, { once: true });
 
       const playPromise = el.play();
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => {
-          release();
+          voice.cleanup();
         });
       }
       return true;
     } catch {
-      this.activeAudio = null;
-      this.isPlaying = false;
       return false;
     }
   }
 
   dispose(): void {
-    if (this.activeAudio) {
-      try {
-        this.activeAudio.pause();
-        this.activeAudio.src = '';
-      } catch {
-        // ignore
-      }
-      this.activeAudio = null;
+    const copy = [...this.activeVoices];
+    this.activeVoices.length = 0;
+    for (const voice of copy) {
+      voice.cleanup();
     }
-    this.isPlaying = false;
   }
 }

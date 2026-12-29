@@ -1,10 +1,34 @@
 import {
+  BIRTHDAY_BAND_ARRANGEMENTS,
+  BIRTHDAY_BAND_INSTRUMENTS,
   BIRTHDAY_BAND_MEDIA_ITEMS,
+  BIRTHDAY_BAND_STEMS,
   DJ_TRACKS,
+  type BandInstrument,
   type DjState,
   type DjTrackInfo,
+  type RabbitBandAudioMode,
 } from '@shared/index.ts';
 import { MemeAudioPlayer } from './MemeAudioPlayer.ts';
+
+const BAND_STEM_MIX: Record<BandInstrument, number> = {
+  guitar: 0.72,
+  piano: 0.68,
+  drums: 0.78,
+  trumpet: 0.62,
+  saxophone: 0.64,
+  violin: 0.62,
+  accordion: 0.65,
+  tambourine: 0.5,
+};
+
+interface ActiveBandStem {
+  instrument: BandInstrument;
+  source: AudioBufferSourceNode;
+  gain: GainNode;
+  analyser: AnalyserNode;
+  data: Uint8Array<ArrayBuffer>;
+}
 
 export type SfxKind =
   | 'pop'
@@ -57,6 +81,10 @@ export class AudioEngine {
   };
   private readonly memePlayer = new MemeAudioPlayer();
   private bandAudioEl: HTMLAudioElement | null = null;
+  private bandMasterGain: GainNode | null = null;
+  private bandStems: ActiveBandStem[] = [];
+  private bandLevels: Partial<Record<BandInstrument, number>> = {};
+  private bandGeneration = 0;
   private bandStopTimer: ReturnType<typeof setTimeout> | null = null;
   private lastCelebrationId: string | null = null;
   private bandPlaying = false;
@@ -128,6 +156,10 @@ export class AudioEngine {
     trackId: string | null,
     startedAtServerTime: number,
     durationMs: number,
+    options?: {
+      audioMode?: RabbitBandAudioMode;
+      stems?: Partial<Record<BandInstrument, string>>;
+    },
   ): boolean {
     if (this.lastCelebrationId === celebrationId) {
       return false;
@@ -141,20 +173,166 @@ export class AudioEngine {
     }
 
     this.stopBandCelebration();
+    const myGen = ++this.bandGeneration;
 
-    // Schedule clean visual/audio stop matching server celebration duration.
+    // Schedule clean coordinated stop matching server celebration duration.
     this.bandStopTimer = setTimeout(() => {
-      this.stopBandCelebration();
+      if (this.bandGeneration === myGen) {
+        this.stopBandCelebration();
+      }
     }, remainingMs);
 
+    const requestedMode = options?.audioMode;
+    const stemEntries: Array<{ instrument: BandInstrument; url: string }> = [];
+    if (requestedMode !== 'arrangement' && options?.stems) {
+      for (const instrument of BIRTHDAY_BAND_INSTRUMENTS) {
+        const stemId = options.stems[instrument];
+        if (!stemId) continue;
+        const found = BIRTHDAY_BAND_STEMS[instrument]?.find((item) => item.id === stemId);
+        if (found) {
+          stemEntries.push({ instrument, url: found.url });
+        }
+      }
+    }
+
+    // Primary path: synchronized multi-track Web Audio stems sharing one exact start timestamp.
+    if (stemEntries.length > 0 && typeof fetch === 'function') {
+      const ctx = this.ensureContext();
+      if (ctx) {
+        this.bandPlaying = true;
+        this.applyVolumeGains();
+        void this.startBandStemsSynced(
+          myGen,
+          ctx,
+          stemEntries,
+          startedAtServerTime,
+          durationMs,
+          trackId,
+        );
+        return true;
+      }
+    }
+
+    // Fallback path: single full-band arrangement or legacy top-level track.
+    return this.startBandArrangement(myGen, trackId, startedAtServerTime, durationMs);
+  }
+
+  private async startBandStemsSynced(
+    gen: number,
+    ctx: AudioContext,
+    entries: Array<{ instrument: BandInstrument; url: string }>,
+    startedAtServerTime: number,
+    durationMs: number,
+    fallbackTrackId: string | null,
+  ): Promise<void> {
+    try {
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+      const decoded = await Promise.all(
+        entries.map(async (entry) => {
+          try {
+            const resp = await fetch(entry.url);
+            if (!resp.ok) return null;
+            const buf = await resp.arrayBuffer();
+            const audioBuffer = await ctx.decodeAudioData(buf);
+            return { instrument: entry.instrument, buffer: audioBuffer };
+          } catch {
+            return null;
+          }
+        }),
+      );
+
+      if (this.bandGeneration !== gen) return;
+
+      const valid = decoded.filter(
+        (item): item is { instrument: BandInstrument; buffer: AudioBuffer } => item !== null,
+      );
+      if (valid.length === 0) {
+        this.startBandArrangement(gen, fallbackTrackId, startedAtServerTime, durationMs);
+        return;
+      }
+
+      const approxServerNow = Date.now() + this.serverOffsetMs;
+      const elapsedSec = Math.max(0, (approxServerNow - startedAtServerTime) / 1000);
+      const remainingSec = Math.max(0, (startedAtServerTime + durationMs - approxServerNow) / 1000);
+      if (remainingSec <= 0.12) {
+        this.stopBandCelebration();
+        return;
+      }
+
+      const master = ctx.createGain();
+      const targetVol = this.settings.muted
+        ? 0
+        : Math.max(0, Math.min(1, this.settings.musicVolume * 0.92));
+      master.gain.setValueAtTime(targetVol, ctx.currentTime);
+      master.connect(ctx.destination);
+      this.bandMasterGain = master;
+
+      const startAt = ctx.currentTime + 0.08;
+      this.bandStems = [];
+
+      for (const item of valid) {
+        if (elapsedSec >= item.buffer.duration - 0.1) continue;
+        const source = ctx.createBufferSource();
+        source.buffer = item.buffer;
+        source.loop = false;
+
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(BAND_STEM_MIX[item.instrument], ctx.currentTime);
+
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 128;
+        analyser.smoothingTimeConstant = 0.65;
+
+        source.connect(gain);
+        gain.connect(analyser);
+        analyser.connect(master);
+
+        const playDur = Math.min(remainingSec, Math.max(0.05, item.buffer.duration - elapsedSec));
+        source.start(startAt, elapsedSec, playDur);
+
+        this.bandStems.push({
+          instrument: item.instrument,
+          source,
+          gain,
+          analyser,
+          data: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)),
+        });
+      }
+
+      if (this.bandStems.length === 0) {
+        this.startBandArrangement(gen, fallbackTrackId, startedAtServerTime, durationMs);
+      }
+    } catch {
+      if (this.bandGeneration === gen) {
+        this.startBandArrangement(gen, fallbackTrackId, startedAtServerTime, durationMs);
+      }
+    }
+  }
+
+  private startBandArrangement(
+    gen: number,
+    trackId: string | null,
+    startedAtServerTime: number,
+    durationMs: number,
+  ): boolean {
+    if (this.bandGeneration !== gen) return false;
     if (!trackId || typeof Audio === 'undefined') {
       return false;
     }
-    const item = BIRTHDAY_BAND_MEDIA_ITEMS.find((t) => t.id === trackId);
+    const item =
+      BIRTHDAY_BAND_ARRANGEMENTS.find((t) => t.id === trackId) ??
+      BIRTHDAY_BAND_MEDIA_ITEMS.find((t) => t.id === trackId);
     if (!item) {
       return false;
     }
 
+    const approxServerNow = Date.now() + this.serverOffsetMs;
+    const remainingMs = startedAtServerTime + durationMs - approxServerNow;
+    if (remainingMs <= 120) {
+      return false;
+    }
     const elapsedSec = Math.max(0, (approxServerNow - startedAtServerTime) / 1000);
 
     try {
@@ -168,7 +346,7 @@ export class AudioEngine {
       this.applyVolumeGains();
 
       const startSynced = () => {
-        if (this.bandAudioEl !== el) return;
+        if (this.bandAudioEl !== el || this.bandGeneration !== gen) return;
         if (Number.isFinite(el.duration) && el.duration > 0) {
           if (elapsedSec >= el.duration - 0.15) {
             this.stopBandCelebration();
@@ -206,15 +384,57 @@ export class AudioEngine {
       }
       return true;
     } catch {
-      this.stopBandCelebration();
+      if (this.bandGeneration === gen) {
+        this.stopBandCelebration();
+      }
       return false;
     }
   }
 
+  getBandInstrumentLevels(): Partial<Record<BandInstrument, number>> {
+    if (this.bandStems.length === 0) {
+      return {};
+    }
+    const next: Partial<Record<BandInstrument, number>> = {};
+    for (const stem of this.bandStems) {
+      stem.analyser.getByteTimeDomainData(stem.data);
+      let sumSq = 0;
+      for (let i = 0; i < stem.data.length; i++) {
+        const centered = (stem.data[i] - 128) / 128;
+        sumSq += centered * centered;
+      }
+      const rms = Math.sqrt(sumSq / stem.data.length);
+      next[stem.instrument] = Math.max(0, Math.min(1, rms * 3.8));
+    }
+    this.bandLevels = next;
+    return this.bandLevels;
+  }
+
   stopBandCelebration(): void {
+    this.bandGeneration += 1;
     if (this.bandStopTimer !== null) {
       clearTimeout(this.bandStopTimer);
       this.bandStopTimer = null;
+    }
+    for (const stem of this.bandStems) {
+      try {
+        stem.source.stop();
+        stem.source.disconnect();
+        stem.gain.disconnect();
+        stem.analyser.disconnect();
+      } catch {
+        // ignore already stopped nodes
+      }
+    }
+    this.bandStems = [];
+    this.bandLevels = {};
+    if (this.bandMasterGain) {
+      try {
+        this.bandMasterGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.bandMasterGain = null;
     }
     if (this.bandAudioEl) {
       try {
@@ -266,6 +486,12 @@ export class AudioEngine {
         ? 0
         : Math.max(0, Math.min(1, this.settings.musicVolume * 0.92));
       this.bandAudioEl.muted = this.settings.muted;
+    }
+    if (this.bandMasterGain && this.ctx) {
+      const targetVol = this.settings.muted
+        ? 0
+        : Math.max(0, Math.min(1, this.settings.musicVolume * 0.92));
+      this.bandMasterGain.gain.setTargetAtTime(targetVol, this.ctx.currentTime, 0.05);
     }
   }
 
@@ -322,6 +548,7 @@ export class AudioEngine {
    * Called on the first user pointer/keyboard gesture to unlock Web Audio & HTML5 audio.
    */
   unlock(): void {
+    this.memePlayer.preload();
     const ctx = this.ensureContext();
     if (ctx && ctx.state === 'suspended') {
       void ctx
