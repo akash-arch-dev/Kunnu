@@ -323,8 +323,8 @@ describe('Movement normalization and collision system', () => {
     expect(dist).toBeGreaterThanOrEqual(PLAYER_COLLIDER_RADIUS * 2 - 0.1);
   });
 
-  it('enforces max 3 friends constant alongside 1 birthday boy', () => {
-    expect(MAX_FRIENDS_PER_ROOM).toBe(3);
+  it('supports unlimited friends alongside 1 birthday boy', () => {
+    expect(MAX_FRIENDS_PER_ROOM).toBeGreaterThan(3);
   });
 
   it('defines in-code APP_CONFIG defaults for Render and the /kunu Birthday Boy route', () => {

@@ -103,7 +103,7 @@ describe('Socket.IO multiplayer integration', () => {
     await server.close();
   });
 
-  it('supports 4 players in one room, synchronizes movement, rejects 5th, and handles BB reconnect', async () => {
+  it('supports unlimited friends in one room, synchronizes movement, and handles BB reconnect', async () => {
     const c1 = await connectSocket(url);
     const c2 = await connectSocket(url);
     const c3 = await connectSocket(url);
@@ -121,17 +121,13 @@ describe('Socket.IO multiplayer integration', () => {
     expect(dupBb.ok).toBe(false);
     if (!dupBb.ok) expect(dupBb.error.code).toBe('ROLE_TAKEN');
 
-    // Join 3 Friends
+    // Join 4 Friends (exceeds old 4-player cap)
     const j2 = await emitJoin(c2, roomCode, 'Ben', 'friend');
     const j3 = await emitJoin(c3, roomCode, 'Chloe', 'friend');
     const j4 = await emitJoin(c4, roomCode, 'Dev', 'friend');
-    expect(j2.ok && j3.ok && j4.ok).toBe(true);
-    if (!j2.ok || !j3.ok || !j4.ok) return;
-
-    // 5th player rejected
-    const full = await emitJoin(c5, roomCode, 'Fifth', 'friend');
-    expect(full.ok).toBe(false);
-    if (!full.ok) expect(full.error.code).toBe('ROOM_FULL');
+    const j5 = await emitJoin(c5, roomCode, 'Fifth', 'friend');
+    expect(j2.ok && j3.ok && j4.ok && j5.ok).toBe(true);
+    if (!j2.ok || !j3.ok || !j4.ok || !j5.ok) return;
 
     // Synchronized movement: Host moves right and Friend 2 observes the updated position.
     const startX = created.data.snapshot.players[0].position.x;
@@ -151,7 +147,7 @@ describe('Socket.IO multiplayer integration', () => {
     }
 
     const syncedSnap = await movePromise;
-    expect(syncedSnap.players).toHaveLength(4);
+    expect(syncedSnap.players).toHaveLength(5);
     const syncedHost = syncedSnap.players.find((p) => p.id === created.data.playerId)!;
     expect(syncedHost.position.x).toBeGreaterThan(startX + 10);
 
@@ -185,6 +181,7 @@ describe('Socket.IO multiplayer integration', () => {
     await new Promise<void>((resolve) => c2.emit('room:leave', () => resolve()));
     await new Promise<void>((resolve) => c3.emit('room:leave', () => resolve()));
     await new Promise<void>((resolve) => c4.emit('room:leave', () => resolve()));
+    await new Promise<void>((resolve) => c5.emit('room:leave', () => resolve()));
     expect(server.socketRuntime.roomManager.getRoomCount()).toBe(0);
   });
 

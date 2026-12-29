@@ -1,4 +1,5 @@
-import { DJ_TRACKS, SLAP_SOUND_URL, type DjState, type DjTrackInfo } from '@shared/index.ts';
+import { DJ_TRACKS, type DjState, type DjTrackInfo, type MemeAudioCategory } from '@shared/index.ts';
+import { MemeAudioPlayer } from './MemeAudioPlayer.ts';
 
 export type SfxKind =
   | 'pop'
@@ -10,7 +11,6 @@ export type SfxKind =
   | 'smear'
   | 'throw'
   | 'hit'
-  | 'slap'
   | 'gift_send'
   | 'gift_open'
   | 'finale';
@@ -18,7 +18,9 @@ export type SfxKind =
 export interface AudioSettings {
   musicVolume: number; // 0..1
   sfxVolume: number; // 0..1
+  memeVolume: number; // 0..1
   muted: boolean;
+  memeMuted: boolean;
 }
 
 /**
@@ -33,7 +35,6 @@ export class AudioEngine {
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private audioEl: HTMLAudioElement | null = null;
-  private slapAudioEl: HTMLAudioElement | null = null;
   private currentAudioUrl: string | null = null;
   private playbackGeneration = 0;
   private synthTimer: ReturnType<typeof setInterval> | null = null;
@@ -45,8 +46,11 @@ export class AudioEngine {
   private settings: AudioSettings = {
     musicVolume: 0.65,
     sfxVolume: 0.75,
+    memeVolume: 0.75,
     muted: false,
+    memeMuted: false,
   };
+  private readonly memePlayer = new MemeAudioPlayer();
   private spatialGain = 1;
   private onAutoplayBlockedChange?: (blocked: boolean) => void;
   private onAudioErrorChange?: (error: string | null) => void;
@@ -95,9 +99,18 @@ export class AudioEngine {
     this.settings = {
       musicVolume: Math.max(0, Math.min(1, partial.musicVolume ?? this.settings.musicVolume)),
       sfxVolume: Math.max(0, Math.min(1, partial.sfxVolume ?? this.settings.sfxVolume)),
+      memeVolume: Math.max(0, Math.min(1, partial.memeVolume ?? this.settings.memeVolume)),
       muted: partial.muted ?? this.settings.muted,
+      memeMuted: partial.memeMuted ?? this.settings.memeMuted,
     };
+    this.memePlayer.updateSettings(this.settings.memeVolume, this.settings.muted || this.settings.memeMuted);
     this.applyVolumeGains();
+  }
+
+  playMemeSound(category: MemeAudioCategory, soundId: string): boolean {
+    if (this.settings.muted || this.settings.memeMuted) return false;
+    this.memePlayer.updateSettings(this.settings.memeVolume, this.settings.memeMuted);
+    return this.memePlayer.play(category, soundId);
   }
 
   setSpatialDistanceGain(factor: number): void {
@@ -126,45 +139,6 @@ export class AudioEngine {
     if (this.audioEl) {
       this.audioEl.volume = Math.max(0, Math.min(1, effectiveMusic * 0.85));
       this.audioEl.muted = this.settings.muted;
-    }
-    if (this.slapAudioEl) {
-      this.slapAudioEl.volume = Math.max(0, Math.min(1, effectiveSfx));
-      this.slapAudioEl.muted = this.settings.muted;
-    }
-  }
-
-  private ensureSlapAudioElement(): HTMLAudioElement | null {
-    if (typeof Audio === 'undefined') return null;
-    if (!this.slapAudioEl) {
-      try {
-        const el = new Audio(SLAP_SOUND_URL);
-        el.preload = 'auto';
-        el.volume = this.settings.muted ? 0 : Math.max(0, Math.min(1, this.settings.sfxVolume));
-        el.muted = this.settings.muted;
-        this.slapAudioEl = el;
-      } catch {
-        return null;
-      }
-    }
-    return this.slapAudioEl;
-  }
-
-  private playSlapAudio(): boolean {
-    const el = this.ensureSlapAudioElement();
-    if (!el) return false;
-    try {
-      el.volume = this.settings.muted ? 0 : Math.max(0, Math.min(1, this.settings.sfxVolume));
-      el.muted = this.settings.muted;
-      el.currentTime = 0;
-      const playPromise = el.play();
-      if (playPromise && typeof playPromise.catch === 'function') {
-        playPromise.catch(() => {
-          // Autoplay or transient decode error: safely ignore
-        });
-      }
-      return true;
-    } catch {
-      return false;
     }
   }
 
@@ -221,7 +195,6 @@ export class AudioEngine {
    * Called on the first user pointer/keyboard gesture to unlock Web Audio & HTML5 audio.
    */
   unlock(): void {
-    this.ensureSlapAudioElement();
     const ctx = this.ensureContext();
     if (ctx && ctx.state === 'suspended') {
       void ctx
@@ -517,20 +490,11 @@ export class AudioEngine {
 
   playSfx(kind: SfxKind): void {
     if (this.settings.muted || this.settings.sfxVolume <= 0.01) return;
-    if (kind === 'slap') {
-      if (this.playSlapAudio()) {
-        return;
-      }
-    }
     const ctx = this.ensureContext();
     const out = this.sfxGain;
     if (!ctx || !out || ctx.state !== 'running') return;
 
     switch (kind) {
-      case 'slap':
-        this.playNoiseBurst(0.08, 2200, 0.72, out);
-        this.playNote(180, 0.09, 'triangle', 0.45, out, 65);
-        break;
       case 'pop':
         this.playNoiseBurst(0.09, 1450, 0.58, out);
         this.playNote(310, 0.08, 'sine', 0.36, out, 85);
@@ -590,16 +554,12 @@ export class AudioEngine {
   dispose(): void {
     this.playbackGeneration += 1;
     this.stopAllMusic();
+    this.memePlayer.dispose();
     if (this.audioEl) {
       this.audioEl.onerror = null;
       this.audioEl.src = '';
       this.audioEl = null;
       this.currentAudioUrl = null;
-    }
-    if (this.slapAudioEl) {
-      this.slapAudioEl.pause();
-      this.slapAudioEl.src = '';
-      this.slapAudioEl = null;
     }
     if (this.ctx) {
       void this.ctx.close().catch(() => {});

@@ -1,4 +1,12 @@
 import type { PartyEmote } from './constants.ts';
+import type {
+  InfestedCakeFxEvent,
+  InfestedCakeLobbySnapshot,
+  InfestedCakeMatchSnapshot,
+  MemeAudioEvent,
+  SurvivorAbility,
+  TeasingEmote,
+} from './minigames/infestedCake.ts';
 
 export type PlayerRole = 'birthday_boy' | 'friend';
 
@@ -411,7 +419,6 @@ export interface GiftOpenedEvent {
 export interface EmoteSendPayload {
   emote: PartyEmote;
   groupId?: string;
-  targetPlayerId?: string;
   eventId?: string;
 }
 
@@ -423,8 +430,6 @@ export interface EmoteBroadcastEvent {
   durationMs?: number;
   groupId?: string;
   participantIds?: string[];
-  targetPlayerId?: string;
-  targetName?: string;
   timestamp: number;
 }
 
@@ -700,6 +705,10 @@ export interface ServerToClientEvents {
     facing: FacingDirection;
   }) => void;
   'party:finale': (event: PartyFinaleEvent) => void;
+  'minigame:lobby': (lobby: InfestedCakeLobbySnapshot | null) => void;
+  'minigame:snapshot': (snapshot: InfestedCakeMatchSnapshot | null) => void;
+  'minigame:meme_audio': (event: MemeAudioEvent) => void;
+  'minigame:fx': (event: InfestedCakeFxEvent) => void;
 }
 
 export interface ClientToServerEvents {
@@ -780,5 +789,49 @@ export interface ClientToServerEvents {
     callback?: (
       result: RoomActionResult<{ seatId: string | null; position: Vec2; facing: FacingDirection }>,
     ) => void,
+  ) => void;
+  'minigame:open_lobby': (
+    payload: { miniGameId: 'infested_cake' },
+    callback?: (result: RoomActionResult<InfestedCakeLobbySnapshot>) => void,
+  ) => void;
+  'minigame:join_lobby': (
+    callback?: (result: RoomActionResult<InfestedCakeLobbySnapshot>) => void,
+  ) => void;
+  'minigame:leave_lobby': (
+    callback?: (result: RoomActionResult<InfestedCakeLobbySnapshot | null>) => void,
+  ) => void;
+  'minigame:select_ability': (
+    payload: { ability: SurvivorAbility },
+    callback?: (result: RoomActionResult<InfestedCakeLobbySnapshot>) => void,
+  ) => void;
+  'minigame:start': (
+    callback?: (result: RoomActionResult<InfestedCakeMatchSnapshot>) => void,
+  ) => void;
+  'minigame:cancel_lobby': (
+    callback?: (result: RoomActionResult<{ cancelled: boolean }>) => void,
+  ) => void;
+  'minigame:throw': (
+    payload: { aimX?: number; aimY?: number },
+    callback?: (result: RoomActionResult<{ thrown: boolean }>) => void,
+  ) => void;
+  'minigame:interact': (
+    callback?: (result: RoomActionResult<{ action: string }>) => void,
+  ) => void;
+  'minigame:revive': (
+    payload: { active: boolean; targetId?: string },
+    callback?: (result: RoomActionResult<{ reviving: boolean }>) => void,
+  ) => void;
+  'minigame:ability': (
+    callback?: (result: RoomActionResult<{ used: boolean }>) => void,
+  ) => void;
+  'minigame:emote': (
+    payload: { emote: TeasingEmote },
+    callback?: (result: RoomActionResult<{ emote: TeasingEmote }>) => void,
+  ) => void;
+  'minigame:play_again': (
+    callback?: (result: RoomActionResult<InfestedCakeLobbySnapshot>) => void,
+  ) => void;
+  'minigame:return_to_party': (
+    callback?: (result: RoomActionResult<{ returned: boolean }>) => void,
   ) => void;
 }

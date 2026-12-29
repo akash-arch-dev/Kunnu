@@ -5,7 +5,6 @@ import {
   DJ_TRACKS,
   GIFT_MAX_PER_ROOM,
   GIFT_MESSAGE_MAX_LENGTH,
-  MAX_PLAYERS_PER_ROOM,
   PARTY_EMOTES,
   PLAYER_MAX_DT_SECONDS,
   PLAYER_NAME_MAX_LENGTH,
@@ -72,11 +71,11 @@ export const enterRoomPayloadSchema = z.object({
 
 export const lobbyStatusSchema = z.object({
   roomCode: roomCodeSchema,
-  playerCount: z.number().int().min(0).max(MAX_PLAYERS_PER_ROOM),
-  maxPlayers: z.number().int().min(1).max(MAX_PLAYERS_PER_ROOM),
+  playerCount: z.number().int().min(0),
+  maxPlayers: z.number().int().min(1),
   hasBirthdayBoy: z.boolean(),
-  friendCount: z.number().int().min(0).max(MAX_PLAYERS_PER_ROOM),
-  maxFriends: z.number().int().min(1).max(MAX_PLAYERS_PER_ROOM),
+  friendCount: z.number().int().min(0),
+  maxFriends: z.number().int().min(1),
   phase: roomPhaseSchema,
 });
 
@@ -352,7 +351,6 @@ export const seatTogglePayloadSchema = z.object({
 export const emoteSendPayloadSchema = z.object({
   emote: z.enum(PARTY_EMOTES),
   groupId: z.string().min(1).max(40).optional(),
-  targetPlayerId: z.string().min(1).max(64).optional(),
   eventId: idempotencyEventIdSchema,
 });
 
@@ -360,10 +358,10 @@ export const roomSnapshotSchema = z.object({
   code: roomCodeSchema,
   phase: roomPhaseSchema,
   pausedReason: z.string().max(160).nullable(),
-  maxPlayers: z.number().int().min(1).max(MAX_PLAYERS_PER_ROOM),
+  maxPlayers: z.number().int().min(1),
   tick: z.number().int().min(0),
   serverTime: z.number().finite(),
-  players: z.array(playerSnapshotSchema).max(MAX_PLAYERS_PER_ROOM),
+  players: z.array(playerSnapshotSchema),
   dj: djStateSchema,
   tv: tvStateSchema,
   ambiance: ambianceStateSchema.optional(),

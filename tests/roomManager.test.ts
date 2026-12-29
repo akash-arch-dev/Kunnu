@@ -32,37 +32,27 @@ describe('RoomManager authoritative rules', () => {
     expect(res.data.snapshot.players[0].inventory).toEqual({ maxSlots: 6, items: [] });
   });
 
-  it('allows up to 4 players (1 Birthday Boy + 3 Friends) and rejects a 5th player', () => {
+  it('allows unlimited Friends beyond 4 total players while keeping max 1 Birthday Boy', () => {
     const manager = createManager();
     const created = manager.createRoom('sock-1', 'Host', 'birthday_boy');
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const code = created.data.roomCode;
 
-    expect(manager.joinRoom('sock-2', code, 'F1', 'friend').ok).toBe(true);
-    expect(manager.joinRoom('sock-3', code, 'F2', 'friend').ok).toBe(true);
-    expect(manager.joinRoom('sock-4', code, 'F3', 'friend').ok).toBe(true);
+    for (let i = 1; i <= 8; i++) {
+      expect(manager.joinRoom(`sock-f-${i}`, code, `F${i}`, 'friend').ok).toBe(true);
+    }
+    expect(manager.getRoomSnapshot(code)?.players).toHaveLength(9);
 
-    const fifth = manager.joinRoom('sock-5', code, 'Extra', 'friend');
-    expect(fifth.ok).toBe(false);
-    if (!fifth.ok) {
-      expect(fifth.error.code).toBe('ROOM_FULL');
+    const dupBb = manager.joinRoom('sock-dup', code, 'Imposter', 'birthday_boy');
+    expect(dupBb.ok).toBe(false);
+    if (!dupBb.ok) {
+      expect(dupBb.error.code).toBe('ROLE_TAKEN');
     }
   });
 
-  it('rejects duplicate Birthday Boy and enforces max 3 Friends', () => {
+  it('rejects duplicate Birthday Boy and allows Friends to join before Birthday Boy arrives', () => {
     const manager = createManager();
-    const created = manager.createRoom('sock-1', 'Host', 'birthday_boy');
-    expect(created.ok).toBe(true);
-    if (!created.ok) return;
-
-    const dup = manager.joinRoom('sock-2', created.data.roomCode, 'Imposter', 'birthday_boy');
-    expect(dup.ok).toBe(false);
-    if (!dup.ok) {
-      expect(dup.error.code).toBe('ROLE_TAKEN');
-    }
-
-    // Room created by a Friend allows 2 more Friends, then requires Birthday Boy for slot 4.
     const friendHost = manager.createRoom('sock-a', 'F1', 'friend');
     expect(friendHost.ok).toBe(true);
     if (!friendHost.ok) return;
@@ -70,15 +60,17 @@ describe('RoomManager authoritative rules', () => {
 
     expect(manager.joinRoom('sock-b', fCode, 'F2', 'friend').ok).toBe(true);
     expect(manager.joinRoom('sock-c', fCode, 'F3', 'friend').ok).toBe(true);
+    expect(manager.joinRoom('sock-d', fCode, 'F4', 'friend').ok).toBe(true);
+    expect(manager.joinRoom('sock-e', fCode, 'F5', 'friend').ok).toBe(true);
 
-    const fourthFriend = manager.joinRoom('sock-d', fCode, 'F4', 'friend');
-    expect(fourthFriend.ok).toBe(false);
-    if (!fourthFriend.ok) {
-      expect(fourthFriend.error.code).toBe('ROLE_TAKEN');
+    const vip = manager.joinRoom('sock-vip', fCode, 'VIP', 'birthday_boy');
+    expect(vip.ok).toBe(true);
+
+    const secondBb = manager.joinRoom('sock-vip2', fCode, 'OtherVIP', 'birthday_boy');
+    expect(secondBb.ok).toBe(false);
+    if (!secondBb.ok) {
+      expect(secondBb.error.code).toBe('ROLE_TAKEN');
     }
-
-    const fourthBirthdayBoy = manager.joinRoom('sock-d', fCode, 'VIP', 'birthday_boy');
-    expect(fourthBirthdayBoy.ok).toBe(true);
   });
 
   it('keeps room active and reserves Birthday Boy role on disconnect, restoring slot on reconnect', () => {

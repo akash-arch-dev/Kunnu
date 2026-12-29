@@ -94,7 +94,7 @@ export function GameHeader({
 
         <div className="whitespace-nowrap shrink-0 text-xs tabular-nums text-[#e8d6c4]" data-testid="hud-player-count">
           <span className="font-semibold text-[#fff2dc]">
-            {snapshot.players.length}/{snapshot.maxPlayers}
+            {snapshot.players.length}
           </span>
           <span className="hidden text-[#a88f7d] sm:inline"> inside</span>
         </div>

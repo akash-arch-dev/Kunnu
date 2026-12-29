@@ -49,18 +49,14 @@ export function JoinScreen({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const isFull = lobbyStatus.playerCount >= lobbyStatus.maxPlayers;
-  const friendsRemaining = Math.max(0, lobbyStatus.maxFriends - lobbyStatus.friendCount);
   const displayedError = formError ?? externalError;
 
-  // Automatically pick the available role when the selected role gets taken.
+  // Automatically pick Friend if Birthday Boy gets taken.
   useEffect(() => {
-    if (role === 'birthday_boy' && lobbyStatus.hasBirthdayBoy && friendsRemaining > 0) {
+    if (role === 'birthday_boy' && lobbyStatus.hasBirthdayBoy) {
       setRole('friend');
-    } else if (role === 'friend' && friendsRemaining === 0 && !lobbyStatus.hasBirthdayBoy) {
-      setRole('birthday_boy');
     }
-  }, [role, lobbyStatus.hasBirthdayBoy, friendsRemaining]);
+  }, [role, lobbyStatus.hasBirthdayBoy]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -112,13 +108,9 @@ export function JoinScreen({
             Birthday Party Room
           </h1>
           <p className="mt-2 text-xs text-[#cbb5a2] tabular-nums sm:text-sm" data-testid="lobby-occupancy">
-            {lobbyStatus.playerCount}/{lobbyStatus.maxPlayers} inside
+            {lobbyStatus.playerCount} inside
             <span aria-hidden="true" className="mx-1.5 text-[#7a563d]">·</span>
-            {isFull
-              ? 'Room is full'
-              : lobbyStatus.hasBirthdayBoy
-                ? 'Birthday Boy taken'
-                : 'Birthday Boy open'}
+            {lobbyStatus.hasBirthdayBoy ? 'Birthday Boy taken' : 'Birthday Boy open'}
           </p>
         </div>
 
@@ -182,7 +174,6 @@ export function JoinScreen({
                 type="button"
                 data-testid="role-friend"
                 aria-pressed={role === 'friend'}
-                disabled={friendsRemaining === 0}
                 onClick={() => {
                   setRole('friend');
                   if (formError) setFormError(null);
@@ -197,8 +188,8 @@ export function JoinScreen({
                   <Users className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>Friend</span>
                 </span>
-                <span className="mt-0.5 text-[11px] font-normal text-[#a5bcc0] tabular-nums">
-                  {friendsRemaining} left
+                <span className="mt-0.5 text-[11px] font-normal text-[#a5bcc0]">
+                  Open
                 </span>
               </button>
             </div>
@@ -217,11 +208,11 @@ export function JoinScreen({
 
           <button
             type="submit"
-            disabled={submitting || isFull}
+            disabled={submitting}
             data-testid="submit-room-action"
             className="min-h-[44px] w-full whitespace-nowrap rounded-md border border-[#f2c14e]/70 bg-[#c97e2f] px-4 py-2.5 text-sm font-semibold text-[#1a0f0a] transition-colors duration-150 hover:bg-[#dc903d] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f2c14e] disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {isFull ? 'Room Full' : submitting ? 'Entering...' : 'Enter Room'}
+            {submitting ? 'Entering...' : 'Enter Room'}
           </button>
         </form>
 

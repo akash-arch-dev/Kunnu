@@ -44,6 +44,7 @@ export interface InteractionEligibility {
   cakeTableOccupied: boolean;
   isSitting: boolean;
   nearSeat: RoomSeat | null;
+  nearSofa: boolean;
   heldThrowKind: CakeProjectileKind;
   nearestBalloon: BalloonPublic | null;
   nearCake: boolean;
@@ -87,6 +88,7 @@ export function computeInteractionEligibility(
     cakeTableOccupied: false,
     isSitting: false,
     nearSeat: null,
+    nearSofa: false,
     heldThrowKind: 'cake_ball',
     nearestBalloon: null,
     nearCake: false,
@@ -175,6 +177,11 @@ export function computeInteractionEligibility(
     }
   }
   const nearSeat = isSitting ? null : findNearestSeat(pos, occupiedSeatIds);
+  const nearSofa = Boolean(
+    (local.seatId && local.seatId.startsWith('sofa_west_main')) ||
+      (nearSeat && nearSeat.propId === 'sofa_west_main') ||
+      Math.hypot(pos.x - 202, pos.y - 532) <= 135,
+  );
   const heldThrowKind: CakeProjectileKind = playerHasFreshCake
     ? 'whole_cake'
     : hasSlice
@@ -286,6 +293,7 @@ export function computeInteractionEligibility(
     cakeTableOccupied,
     isSitting,
     nearSeat,
+    nearSofa,
     heldThrowKind,
     nearestBalloon,
     nearCake,
