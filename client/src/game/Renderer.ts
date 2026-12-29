@@ -1,5 +1,6 @@
 import {
   CAKE_BALL_RADIUS,
+  DJ_DANCE_FLOOR,
   DJ_TRACKS,
   EMOTE_META,
   FIREPLACE_WARMTH_OUTER_RADIUS,
@@ -177,6 +178,34 @@ export class Renderer {
   private darknessAlpha = 0;
   private partyLightsAlpha = 0;
   private completeDarkBlend = 0;
+  // Interactive pressure-sensitive LED DJ dance floor state
+  private readonly floorTilePressure: number[] = new Array(
+    DJ_DANCE_FLOOR.cols * DJ_DANCE_FLOOR.rows,
+  ).fill(0);
+  private readonly floorTileColorR: number[] = new Array(
+    DJ_DANCE_FLOOR.cols * DJ_DANCE_FLOOR.rows,
+  ).fill(255);
+  private readonly floorTileColorG: number[] = new Array(
+    DJ_DANCE_FLOOR.cols * DJ_DANCE_FLOOR.rows,
+  ).fill(255);
+  private readonly floorTileColorB: number[] = new Array(
+    DJ_DANCE_FLOOR.cols * DJ_DANCE_FLOOR.rows,
+  ).fill(255);
+  private readonly floorPlayerLastTile = new Map<string, number>();
+  private readonly floorPlayerLastSparkMs = new Map<string, number>();
+  private readonly floorRipples: Array<{
+    cx: number;
+    cy: number;
+    startedAt: number;
+    durationMs: number;
+    r: number;
+    g: number;
+    b: number;
+    strength: number;
+  }> = [];
+  private readonly playerFloorGlow = new Map<string, { r: number; g: number; b: number; intensity: number }>();
+  private lastParadePopperBurstIdx = -1;
+  private lastParadeCelebrationId: string | null = null;
 
   constructor(world: World, camera: Camera) {
     this.world = world;
@@ -488,12 +517,25 @@ export class Renderer {
       fireplaceLit,
     );
 
+    const now = Date.now();
+
+    // Layer 2a: Realistic illuminated LED DJ dance floor with player-weight pressure reaction
+    this.drawDjDanceFloor(
+      ctx,
+      elapsedMs,
+      dtMs,
+      dynamic?.dj ?? null,
+      entities,
+      dynamic?.emotes ?? [],
+      now,
+      this.partyLightsAlpha,
+    );
+
     // Layer 2b: Floor frosting / smashed cake / slice splats beneath players & furniture fronts
     if (dynamic?.floorSplats && dynamic.floorSplats.length > 0) {
-      const splatNow = Date.now();
       for (const splat of dynamic.floorSplats) {
-        if (splat.expiresAt > splatNow) {
-          this.drawCakeFloorSplat(ctx, splat, splatNow);
+        if (splat.expiresAt > now) {
+          this.drawCakeFloorSplat(ctx, splat, now);
         }
       }
     }
@@ -602,7 +644,6 @@ export class Renderer {
     }
 
     // Players
-    const now = Date.now();
     const activePlayerIds = new Set<string>();
     const playerChillLerp = Math.min(1, Math.max(0.04, dtMs / 380));
     for (const entity of entities) {
@@ -665,11 +706,15 @@ export class Renderer {
       }
     }
 
-    // 8-Member Live Rabbit Party Band emerging secretly from underneath the cake table!
+    // 8-Member Live Rabbit Party Band + 9th Special Red Pet Rabbit Kunu!
     if (dynamic?.activeRabbitBand) {
       const serverNow = now + (dynamic.serverTimeOffsetMs ?? 0);
       const bandElapsed = serverNow - dynamic.activeRabbitBand.startedAtServerTime;
       if (bandElapsed >= 0 && bandElapsed < dynamic.activeRabbitBand.durationMs) {
+        if (this.lastParadeCelebrationId !== dynamic.activeRabbitBand.celebrationId) {
+          this.lastParadeCelebrationId = dynamic.activeRabbitBand.celebrationId;
+          this.lastParadePopperBurstIdx = -1;
+        }
         const cakeTableProp = this.world.definition.furniture.find((item) => item.kind === 'cake_table');
         const tableRect = cakeTableProp
           ? cakeTableProp.rect
@@ -700,7 +745,44 @@ export class Renderer {
               this.drawBandRabbit(targetCtx, r, elapsedMs, level, tableRect, postLightmapOverlays),
           });
         }
+
+        // Kunu — the Birthday Boy's special crimson-red pet rabbit (9th rabbit, moves independently!)
+        const kunu = this.computeKunuState(
+          bandAnchor,
+          tableOrigin,
+          tableRect,
+          bandElapsed,
+          dynamic.activeRabbitBand.durationMs,
+        );
+        if (kunu.alpha > 0.02) {
+          drawQueue.push({
+            sortY: kunu.sortY,
+            draw: (targetCtx) => this.drawKunuRabbit(targetCtx, kunu, elapsedMs, tableRect, postLightmapOverlays),
+          });
+        }
+
+        // Trigger staggered confetti bursts synchronized with parade popper moments
+        const burstTimes = [600, 6200, 9800, 12800, 14100];
+        for (let b = 0; b < burstTimes.length; b++) {
+          if (bandElapsed >= burstTimes[b] && b > this.lastParadePopperBurstIdx) {
+            this.lastParadePopperBurstIdx = b;
+            const side = b % 2 === 0 ? -1 : 1;
+            const bx = clamp(bandAnchor.x + side * (b === burstTimes.length - 1 ? 0 : 95), 140, this.world.width - 140);
+            const by = clamp(bandAnchor.y - 45, 110, this.world.height - 140);
+            this.spawnBurst(
+              bx,
+              by,
+              ['#ff5ccf', '#ffe073', '#4ae3d4', '#ff6b6b', '#a8ff99', '#c48ad1'],
+              b === burstTimes.length - 1 ? 34 : 22,
+              b === burstTimes.length - 1 ? 185 : 155,
+              'square',
+            );
+          }
+        }
       }
+    } else {
+      this.lastParadeCelebrationId = null;
+      this.lastParadePopperBurstIdx = -1;
     }
 
     // Synchronized couple & group dance floor rings/ribbons underneath characters
@@ -764,6 +846,32 @@ export class Renderer {
     }
     if (this.partyLightsAlpha > 0.01) {
       this.drawPartySpotlights(ctx, elapsedMs, dynamic?.dj ?? null, this.partyLightsAlpha);
+    }
+    // Always draw subtle real overhead DJ stage beams when DJ music plays (stronger in party/dark mode)
+    this.drawDjStageLights(
+      ctx,
+      elapsedMs,
+      dynamic?.dj ?? null,
+      this.darknessAlpha,
+      this.partyLightsAlpha,
+    );
+    // Synchronized party poppers, floating parade balloons & streamers during the rabbit parade
+    if (dynamic?.activeRabbitBand) {
+      const serverNow = now + (dynamic.serverTimeOffsetMs ?? 0);
+      const bandElapsed = serverNow - dynamic.activeRabbitBand.startedAtServerTime;
+      if (bandElapsed >= 0 && bandElapsed < dynamic.activeRabbitBand.durationMs) {
+        const bbEntity = entities.find(
+          (e) => e.id === dynamic.activeRabbitBand!.cutById || e.role === 'birthday_boy',
+        );
+        const bandAnchor = bbEntity ? bbEntity.position : dynamic.activeRabbitBand.center;
+        this.drawParadeCelebrationFx(
+          ctx,
+          bandAnchor,
+          bandElapsed,
+          dynamic.activeRabbitBand.durationMs,
+          elapsedMs,
+        );
+      }
     }
     if (chillIntensity > 0.01 || fridgeIsOpen) {
       this.drawFridgeChillAtmosphere(ctx, elapsedMs, fridgeIsOpen, chillIntensity, fireplaceLit);
@@ -1182,10 +1290,18 @@ export class Renderer {
       }
     }
 
-    // 6. DJ booth console LEDs (dims way down in complete darkness)
+    // 6. DJ booth console LEDs & illuminated dance floor cutout
     const djAuraStrength =
       partyAlpha > 0.1 ? 0.85 : (1 - completeDarkBlend) * 0.36 + completeDarkBlend * 0.12;
     punchRadial(204, 166, partyAlpha > 0.1 ? 94 : 62, djAuraStrength);
+    const floorCx = DJ_DANCE_FLOOR.x + DJ_DANCE_FLOOR.width * 0.5;
+    const floorCy = DJ_DANCE_FLOOR.y + DJ_DANCE_FLOOR.height * 0.5;
+    const floorGlowStrength = dj?.isPlaying
+      ? 0.92
+      : partyAlpha > 0.1
+        ? 0.72
+        : 0.42;
+    punchRadial(floorCx, floorCy, 168, floorGlowStrength);
 
     // 7. Gentle readability aura around each connected player (minimal in complete darkness)
     const playerAuraRadius = 76 - completeDarkBlend * 32;
@@ -1598,11 +1714,23 @@ export class Renderer {
   ): void {
     if (!dj?.isPlaying) return;
     const bpm = DJ_TRACKS[dj.trackIndex]?.bpm ?? 120;
-    const thump = Math.abs(Math.sin((elapsedMs / 1000) * (bpm / 60) * Math.PI));
-    if (thump > 0.55) {
-      ctx.fillStyle = 'rgba(74, 227, 212, 0.55)';
+    const phase = (elapsedMs / 1000) * (bpm / 60) * Math.PI;
+    const thump = Math.abs(Math.sin(phase));
+    const cx = x + width * 0.5;
+    const cy = y + 44;
+    if (thump > 0.48) {
+      const intensity = (thump - 0.48) / 0.52;
+      ctx.fillStyle = `rgba(74, 227, 212, ${(0.28 + intensity * 0.52).toFixed(3)})`;
       ctx.fillRect(x + 12, y + 38, width - 24, 12);
+      ctx.strokeStyle = `rgba(255, 92, 207, ${(intensity * 0.65).toFixed(3)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 10 + (1 - intensity) * 18, 0, Math.PI * 2);
+      ctx.stroke();
     }
+    // Small top tweeter LED ring
+    ctx.fillStyle = thump > 0.72 ? '#ffe073' : '#4ae3d4';
+    ctx.fillRect(Math.round(cx - 2), y + 14, 4, 4);
   }
 
   private drawBalloon(
@@ -3030,6 +3158,20 @@ export class Renderer {
       ctx.fillRect(drawX + 4, drawY + 6, SPRITE_WIDTH - 8, SPRITE_HEIGHT - 12);
     }
 
+    // Reactive upward LED dance-floor under-glow on player feet & lower legs
+    const floorGlow = this.playerFloorGlow.get(entity.id);
+    if (floorGlow && floorGlow.intensity > 0.04 && !seatAnchor && !isAway) {
+      const glowA = Math.min(0.42, floorGlow.intensity * 0.42);
+      const underGrad = ctx.createLinearGradient(px, drawY + SPRITE_HEIGHT + 2, px, drawY + 18);
+      underGrad.addColorStop(
+        0,
+        `rgba(${Math.round(floorGlow.r)}, ${Math.round(floorGlow.g)}, ${Math.round(floorGlow.b)}, ${glowA.toFixed(3)})`,
+      );
+      underGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = underGrad;
+      ctx.fillRect(drawX + 4, drawY + 18, SPRITE_WIDTH - 8, SPRITE_HEIGHT - 16);
+    }
+
     // Subtle frosty blue chill tint & rising breath vapor puff when fridge chills the room
     if (chillIntensity > 0.05 && !isAway) {
       ctx.fillStyle = `rgba(170, 225, 255, ${(0.24 * chillIntensity).toFixed(3)})`;
@@ -3600,7 +3742,7 @@ export class Renderer {
         const hopAmp = member.isLeader ? 15 : 8;
         y -= Math.abs(Math.sin(tE * Math.PI * 1.5)) * hopAmp;
       } else if (bandElapsedMs < RABBIT_BAND_ENTER_MS) {
-        // 2–4.6s: Hop energetically from table sides into coordinated band formation
+        // 2.6–6.0s: Hop energetically from table sides into loose circular band formation
         stage = 'gather';
         const gatherT = clamp(
           (bandElapsedMs - RABBIT_BAND_EMERGE_MS) / (RABBIT_BAND_ENTER_MS - RABBIT_BAND_EMERGE_MS),
@@ -3615,14 +3757,20 @@ export class Renderer {
         sortY = Math.max(tableFrontSortY + 2, targetY);
         facingLeft = targetX < peekX ? true : targetX > peekX ? false : member.formOx > 0;
         underTable = false;
-        dancing = gatherT > 0.72;
+        dancing = gatherT > 0.68;
       } else {
-        // 4.6–12.1s: Full live party band performance & synchronized dancing!
+        // 6.0–14.0s: Full live birthday parade with gentle orbital sway & synchronized dancing!
         stage = 'play';
-        x = targetX;
-        y = targetY;
-        sortY = Math.max(tableFrontSortY + 2, targetY);
-        facingLeft = member.formOx > 0;
+        const paradeSec = (bandElapsedMs - RABBIT_BAND_ENTER_MS) / 1000;
+        const orbitAngle = Math.sin(paradeSec * 0.65) * 0.14;
+        const cosA = Math.cos(orbitAngle);
+        const sinA = Math.sin(orbitAngle);
+        const rx = member.formOx * cosA - member.formOy * sinA;
+        const ry = member.formOx * sinA + member.formOy * cosA;
+        x = clamp(formationCenterX + rx, PLAYABLE_BOUNDS.minX + 32, PLAYABLE_BOUNDS.maxX - 32);
+        y = clamp(formationCenterY + ry, PLAYABLE_BOUNDS.minY + 42, PLAYABLE_BOUNDS.maxY - 26);
+        sortY = Math.max(tableFrontSortY + 2, y);
+        facingLeft = rx > 0;
         dancing = true;
         underTable = false;
       }
@@ -4216,6 +4364,783 @@ export class Renderer {
     ctx.fillRect(0, 0, this.world.width, this.world.height);
   }
 
+  private parseHexRgb(hex: string): { r: number; g: number; b: number } {
+    const clean = hex.replace('#', '');
+    if (clean.length === 6) {
+      const n = parseInt(clean, 16);
+      if (Number.isFinite(n)) {
+        return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+      }
+    }
+    return { r: 255, g: 140, b: 210 };
+  }
+
+  private drawDjDanceFloor(
+    ctx: CanvasRenderingContext2D,
+    elapsedMs: number,
+    dtMs: number,
+    dj: DjState | null,
+    entities: readonly RenderableEntity[],
+    emotes: readonly ActiveEmoteBubble[],
+    now: number,
+    partyAlpha: number,
+  ): void {
+    const { x: fx, y: fy, width: fw, height: fh, cols, rows } = DJ_DANCE_FLOOR;
+    const tileW = fw / cols;
+    const tileH = fh / rows;
+    const playing = Boolean(dj?.isPlaying);
+    const bpm = DJ_TRACKS[dj?.trackIndex ?? 0]?.bpm ?? 120;
+    const beatRate = bpm / 60;
+    const beatTime = (elapsedMs / 1000) * beatRate;
+    const beatPulse = playing ? Math.pow(Math.abs(Math.sin(beatTime * Math.PI)), 2.4) : 0;
+    const idleBreath = 0.5 + 0.5 * Math.sin(elapsedMs * 0.0018);
+    const patternIndex = Math.floor(beatTime / 8) % 3;
+
+    // 1. Decay existing tile pressure smoothly (spring-like tactile release)
+    const decay = Math.min(1, Math.max(0.02, dtMs / 240));
+    for (let i = 0; i < this.floorTilePressure.length; i++) {
+      this.floorTilePressure[i] *= 1 - decay;
+      if (this.floorTilePressure[i] < 0.004) this.floorTilePressure[i] = 0;
+    }
+
+    // Prune finished ripples
+    for (let i = this.floorRipples.length - 1; i >= 0; i--) {
+      if (now >= this.floorRipples[i].startedAt + this.floorRipples[i].durationMs) {
+        this.floorRipples.splice(i, 1);
+      }
+    }
+
+    // 2. Compute player-weight contact on the LED dance floor
+    this.playerFloorGlow.clear();
+    const activeIds = new Set<string>();
+    for (let i = 0; i < entities.length; i++) {
+      const entity = entities[i];
+      if (entity.connectionStatus !== 'connected' || entity.isSitting) continue;
+      activeIds.add(entity.id);
+
+      const px = entity.position.x;
+      const py = entity.position.y + 2;
+      const inside = px >= fx - 6 && px <= fx + fw + 6 && py >= fy - 6 && py <= fy + fh + 6;
+      if (!inside) {
+        this.floorPlayerLastTile.delete(entity.id);
+        continue;
+      }
+
+      const col = clamp(Math.floor((px - fx) / tileW), 0, cols - 1);
+      const row = clamp(Math.floor((py - fy) / tileH), 0, rows - 1);
+      const tileIdx = row * cols + col;
+      const rgb = this.parseHexRgb(entity.color || '#ff7cd0');
+
+      const bubble = emotes.find((e) => e.playerId === entity.id && e.expiresAt > now) ?? null;
+      const isDancing =
+        bubble !== null &&
+        (bubble.emote === 'dance_wiggle' ||
+          bubble.emote === 'dance_chicken' ||
+          bubble.emote === 'dance_disco' ||
+          bubble.emote === 'jump' ||
+          bubble.emote === 'clap' ||
+          bubble.emote.startsWith('couple_') ||
+          bubble.emote.startsWith('group_'));
+
+      // Extra weight bounce when jumping/dancing on the tiles
+      const danceBounce = isDancing
+        ? 0.5 + 0.5 * Math.abs(Math.sin(elapsedMs * 0.011 + i))
+        : 0;
+      const moving = entity.animationState === 'walk';
+      const weight = clamp(0.72 + (moving ? 0.16 : 0) + (isDancing ? 0.28 * danceBounce : 0), 0, 1);
+
+      const prevTile = this.floorPlayerLastTile.get(entity.id);
+      if (prevTile !== tileIdx) {
+        this.floorPlayerLastTile.set(entity.id, tileIdx);
+        // Stepping onto a tile emits an expanding light ripple wave!
+        this.floorRipples.push({
+          cx: col + 0.5,
+          cy: row + 0.5,
+          startedAt: now,
+          durationMs: isDancing ? 680 : 520,
+          r: rgb.r,
+          g: rgb.g,
+          b: rgb.b,
+          strength: isDancing ? 1 : moving ? 0.85 : 0.65,
+        });
+        if (this.floorRipples.length > 24) {
+          this.floorRipples.shift();
+        }
+      } else if (isDancing && now - (this.floorPlayerLastSparkMs.get(entity.id) ?? 0) > 360) {
+        this.floorPlayerLastSparkMs.set(entity.id, now);
+        this.floorRipples.push({
+          cx: col + 0.5,
+          cy: row + 0.5,
+          startedAt: now,
+          durationMs: 620,
+          r: rgb.r,
+          g: rgb.g,
+          b: rgb.b,
+          strength: 0.9,
+        });
+        this.spawnBurst(px, py - 2, [entity.color || '#ffe073', '#ffffff', '#4ae3d4'], 4, 58, 'square');
+      }
+
+      // Apply heavy primary depression right under player feet + gentle bleed to neighbor tiles
+      for (let rr = Math.max(0, row - 1); rr <= Math.min(rows - 1, row + 1); rr++) {
+        for (let cc = Math.max(0, col - 1); cc <= Math.min(cols - 1, col + 1); cc++) {
+          const idx = rr * cols + cc;
+          const tileCx = fx + (cc + 0.5) * tileW;
+          const tileCy = fy + (rr + 0.5) * tileH;
+          const dist = Math.hypot((px - tileCx) / tileW, (py - tileCy) / tileH);
+          if (dist > 1.25) continue;
+          const falloff = dist < 0.55 ? 1 : Math.max(0, 1 - (dist - 0.55) / 0.7);
+          const press = weight * falloff * (idx === tileIdx ? 1 : 0.42);
+          if (press > this.floorTilePressure[idx]) {
+            this.floorTilePressure[idx] = press;
+            this.floorTileColorR[idx] = rgb.r;
+            this.floorTileColorG[idx] = rgb.g;
+            this.floorTileColorB[idx] = rgb.b;
+          } else {
+            const blend = 0.25 * press;
+            this.floorTileColorR[idx] = this.floorTileColorR[idx] * (1 - blend) + rgb.r * blend;
+            this.floorTileColorG[idx] = this.floorTileColorG[idx] * (1 - blend) + rgb.g * blend;
+            this.floorTileColorB[idx] = this.floorTileColorB[idx] * (1 - blend) + rgb.b * blend;
+          }
+        }
+      }
+
+      // Store upward colored floor light cast onto this player's legs/boots!
+      const glowHue = playing ? (beatTime * 95 + col * 38 + row * 28) % 360 : 280;
+      const underR = Math.min(255, rgb.r * 0.65 + (playing ? 75 : 28));
+      const underG = Math.min(255, rgb.g * 0.65 + (playing ? 65 + Math.sin(glowHue * 0.017) * 28 : 25));
+      const underB = Math.min(255, rgb.b * 0.65 + (playing ? 85 : 42));
+      this.playerFloorGlow.set(entity.id, {
+        r: underR,
+        g: underG,
+        b: underB,
+        intensity: clamp(0.45 + weight * 0.55 + (playing ? beatPulse * 0.35 : 0), 0, 1),
+      });
+    }
+    for (const id of this.floorPlayerLastTile.keys()) {
+      if (!activeIds.has(id)) {
+        this.floorPlayerLastTile.delete(id);
+        this.floorPlayerLastSparkMs.delete(id);
+      }
+    }
+
+    // 3. Draw recessed metallic dance-floor stage frame & corner bolts
+    ctx.save();
+    ctx.fillStyle = 'rgba(10, 6, 18, 0.52)';
+    ctx.fillRect(fx - 7, fy - 4, fw + 14, fh + 12);
+
+    ctx.fillStyle = '#241f32';
+    ctx.fillRect(fx - 6, fy - 6, fw + 12, fh + 12);
+    ctx.fillStyle = '#4f4668';
+    ctx.fillRect(fx - 5, fy - 5, fw + 10, 2);
+    ctx.fillRect(fx - 5, fy - 5, 2, fh + 10);
+    ctx.fillStyle = '#141020';
+    ctx.fillRect(fx - 5, fy + fh + 3, fw + 10, 2);
+    ctx.fillRect(fx + fw + 3, fy - 5, 2, fh + 10);
+
+    // Subtle metallic corner truss bolts
+    ctx.fillStyle = '#9aa0b8';
+    ctx.fillRect(fx - 4, fy - 4, 2, 2);
+    ctx.fillRect(fx + fw + 2, fy - 4, 2, 2);
+    ctx.fillRect(fx - 4, fy + fh + 2, 2, 2);
+    ctx.fillRect(fx + fw + 2, fy + fh + 2, 2, 2);
+
+    // Dark recessed substrate between LED panels
+    ctx.fillStyle = '#0e0b16';
+    ctx.fillRect(fx, fy, fw, fh);
+
+    // Soft outer glow bloom beneath the dance floor when music plays or tiles are stepped on
+    if (playing || partyAlpha > 0.05) {
+      const bloom = ctx.createRadialGradient(
+        fx + fw * 0.5,
+        fy + fh * 0.5,
+        18,
+        fx + fw * 0.5,
+        fy + fh * 0.5,
+        175 + beatPulse * 34,
+      );
+      bloom.addColorStop(0, `rgba(170, 92, 255, ${(0.22 + beatPulse * 0.22) * (playing ? 1 : partyAlpha * 0.5)})`);
+      bloom.addColorStop(0.55, `rgba(64, 224, 214, ${(0.1 + beatPulse * 0.12) * (playing ? 1 : partyAlpha * 0.4)})`);
+      bloom.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = bloom;
+      ctx.beginPath();
+      ctx.ellipse(fx + fw * 0.5, fy + fh * 0.5, 178 + beatPulse * 28, 98 + beatPulse * 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 4. Individual illuminated glass LED tiles with beat patterns + weight-pressure ripples!
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const idx = r * cols + c;
+        const tx = fx + c * tileW + 2;
+        const ty = fy + r * tileH + 2;
+        const tw = tileW - 4;
+        const th = tileH - 4;
+        const pressure = this.floorTilePressure[idx];
+
+        // Compute ripple wave boost from players stepping/dancing across the floor
+        let rippleEnergy = 0;
+        let ripR = 0;
+        let ripG = 0;
+        let ripB = 0;
+        for (let k = 0; k < this.floorRipples.length; k++) {
+          const rip = this.floorRipples[k];
+          const p = (now - rip.startedAt) / rip.durationMs;
+          if (p < 0 || p >= 1) continue;
+          const dist = Math.hypot(c + 0.5 - rip.cx, r + 0.5 - rip.cy);
+          const waveRadius = p * 3.8;
+          const band = 1 - Math.abs(dist - waveRadius) / 0.85;
+          if (band > 0) {
+            const contrib = band * (1 - p) * rip.strength;
+            rippleEnergy = Math.min(1.2, rippleEnergy + contrib);
+            ripR += rip.r * contrib;
+            ripG += rip.g * contrib;
+            ripB += rip.b * contrib;
+          }
+        }
+
+        // Base music-reactive tile hue & luminance (ONLY reacts to DJ state!)
+        let hue = (c * 24 + r * 30 + (playing ? beatTime * 68 : elapsedMs * 0.008)) % 360;
+        let energy = 0.22 + idleBreath * 0.08;
+        if (playing) {
+          if (patternIndex === 0) {
+            // Classic checkerboard disco pulse
+            const checker = (c + r + Math.floor(beatTime * 2)) % 2 === 0;
+            energy = checker ? 0.58 + beatPulse * 0.42 : 0.22 + (1 - beatPulse) * 0.26;
+            hue = checker ? (beatTime * 55 + 310) % 360 : (beatTime * 55 + 175) % 360;
+          } else if (patternIndex === 1) {
+            // Center diamond wave
+            const d = Math.abs(c - (cols - 1) * 0.5) + Math.abs(r - (rows - 1) * 0.5);
+            const wave = 0.5 + 0.5 * Math.sin(beatTime * Math.PI * 2 - d * 1.1);
+            energy = 0.26 + wave * 0.72;
+            hue = (d * 48 + beatTime * 80) % 360;
+          } else {
+            // Diagonal rainbow sweep
+            const diag = (c + r) / (cols + rows);
+            const wave = 0.5 + 0.5 * Math.sin((diag - beatTime * 0.5) * Math.PI * 4);
+            energy = 0.28 + wave * 0.68;
+            hue = (diag * 300 + beatTime * 90) % 360;
+          }
+        } else if (partyAlpha > 0.05) {
+          energy = 0.26 + idleBreath * 0.14 * partyAlpha;
+        }
+
+        const totalLight = Math.min(1, energy + pressure * 0.75 + rippleEnergy * 0.55);
+        const sat = playing ? 88 : 52;
+        const lum = playing ? 26 + totalLight * 36 : 18 + totalLight * 18;
+
+        // Physical weight depression offset (pressed tile drops down by 1px with darker top bevel!)
+        const depressed = pressure > 0.22 ? 1 : 0;
+
+        // Tile body
+        ctx.fillStyle = `hsl(${Math.round(hue)}, ${sat}%, ${Math.round(lum)}%)`;
+        ctx.fillRect(tx, ty + depressed, tw, th - depressed);
+
+        // Blend player-weight signature color overlay on stepped/pressed tiles
+        if (pressure > 0.04) {
+          const pR = Math.round(this.floorTileColorR[idx]);
+          const pG = Math.round(this.floorTileColorG[idx]);
+          const pB = Math.round(this.floorTileColorB[idx]);
+          ctx.fillStyle = `rgba(${pR}, ${pG}, ${pB}, ${Math.min(0.72, pressure * 0.72).toFixed(3)})`;
+          ctx.fillRect(tx, ty + depressed, tw, th - depressed);
+
+          // Bright white-hot incandescent pressure core directly inside the pressed tile
+          const coreAlpha = Math.min(0.68, pressure * pressure * 0.65);
+          ctx.fillStyle = `rgba(255, 255, 255, ${coreAlpha.toFixed(3)})`;
+          ctx.fillRect(tx + 4, ty + depressed + 4, tw - 8, th - depressed - 8);
+        }
+
+        // Expanding ripple glow ring overlay
+        if (rippleEnergy > 0.06) {
+          const norm = Math.max(0.01, rippleEnergy);
+          const rr = Math.min(255, Math.round(ripR / norm));
+          const rg = Math.min(255, Math.round(ripG / norm));
+          const rb = Math.min(255, Math.round(ripB / norm));
+          ctx.fillStyle = `rgba(${rr}, ${rg}, ${rb}, ${Math.min(0.62, rippleEnergy * 0.58).toFixed(3)})`;
+          ctx.fillRect(tx, ty + depressed, tw, th - depressed);
+          ctx.strokeStyle = `rgba(255, 255, 255, ${Math.min(0.75, rippleEnergy * 0.65).toFixed(3)})`;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(tx + 0.5, ty + depressed + 0.5, tw - 1, th - depressed - 1);
+        }
+
+        // Inner pixel glass bevel & diagonal sheen
+        if (depressed) {
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+          ctx.fillRect(tx, ty, tw, 2);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+          ctx.fillRect(tx + 1, ty + th - 2, tw - 2, 1);
+        } else {
+          ctx.fillStyle = `rgba(255, 255, 255, ${(0.12 + totalLight * 0.24).toFixed(3)})`;
+          ctx.fillRect(tx, ty, tw, 2);
+          ctx.fillRect(tx, ty, 2, th);
+        }
+
+        // Glossy diagonal glass reflection corner
+        ctx.fillStyle = `rgba(255, 255, 255, ${(0.1 + totalLight * 0.16).toFixed(3)})`;
+        ctx.fillRect(tx + 3, ty + depressed + 3, 5, 2);
+        ctx.fillRect(tx + 3, ty + depressed + 5, 2, 3);
+      }
+    }
+
+    // 5. Perimeter chasing RGB LED bulbs embedded in the chrome frame
+    const bulbSpacing = 16;
+    const bulbStep = Math.floor(playing ? beatTime * 6 : elapsedMs * 0.002);
+    const drawBulb = (bx: number, by: number, bIdx: number) => {
+      const active = playing ? (bIdx + bulbStep) % 3 === 0 : (bIdx + bulbStep) % 6 === 0;
+      const bHue = (bIdx * 28 + (playing ? beatTime * 110 : 200)) % 360;
+      ctx.fillStyle = active
+        ? `hsl(${Math.round(bHue)}, 95%, ${playing ? 76 : 52}%)`
+        : 'rgba(65, 58, 86, 0.85)';
+      ctx.fillRect(Math.round(bx) - 1, Math.round(by) - 1, 3, 3);
+    };
+    let bIdx = 0;
+    for (let bx = fx + 8; bx <= fx + fw - 8; bx += bulbSpacing) {
+      drawBulb(bx, fy - 3, bIdx++);
+      drawBulb(bx, fy + fh + 3, bIdx++);
+    }
+    for (let by = fy + 10; by <= fy + fh - 10; by += bulbSpacing) {
+      drawBulb(fx - 3, by, bIdx++);
+      drawBulb(fx + fw + 3, by, bIdx++);
+    }
+
+    ctx.restore();
+  }
+
+  private drawDjStageLights(
+    ctx: CanvasRenderingContext2D,
+    elapsedMs: number,
+    dj: DjState | null,
+    darknessAlpha: number,
+    partyAlpha: number,
+  ): void {
+    const playing = Boolean(dj?.isPlaying);
+    if (!playing && partyAlpha < 0.05) return;
+
+    const bpm = DJ_TRACKS[dj?.trackIndex ?? 0]?.bpm ?? 120;
+    const t = (elapsedMs / 1000) * (playing ? bpm / 60 : 0.45);
+    const intensity = (playing ? 1 : partyAlpha * 0.65) * (0.62 + darknessAlpha * 0.45 + partyAlpha * 0.35);
+    const beatPulse = 0.72 + 0.28 * Math.abs(Math.sin(t * Math.PI));
+
+    const { x: fx, y: fy, width: fw, height: fh } = DJ_DANCE_FLOOR;
+    const cx = fx + fw * 0.5;
+    const cy = fy + fh * 0.5;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+
+    // Two moving-head stage lights anchored above the left and right DJ speakers
+    const fixtures = [
+      { ox: 105, oy: 112, tx: cx + Math.sin(t * 0.9) * 86, ty: cy + Math.cos(t * 0.7) * 34, rgb: '255, 86, 206' },
+      { ox: 303, oy: 112, tx: cx + Math.cos(t * 0.85) * 86, ty: cy + Math.sin(t * 0.75) * 34, rgb: '72, 236, 224' },
+    ];
+    for (const f of fixtures) {
+      const grad = ctx.createLinearGradient(f.ox, f.oy, f.tx, f.ty);
+      grad.addColorStop(0, `rgba(${f.rgb}, ${(0.24 * intensity * beatPulse).toFixed(3)})`);
+      grad.addColorStop(0.65, `rgba(${f.rgb}, ${(0.08 * intensity * beatPulse).toFixed(3)})`);
+      grad.addColorStop(1, `rgba(${f.rgb}, 0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(f.ox - 4, f.oy);
+      ctx.lineTo(f.ox + 4, f.oy);
+      ctx.lineTo(f.tx + 38, f.ty + 18);
+      ctx.lineTo(f.tx - 38, f.ty + 18);
+      ctx.closePath();
+      ctx.fill();
+
+      // Floor spot projection on the LED tiles
+      const pool = ctx.createRadialGradient(f.tx, f.ty, 4, f.tx, f.ty, 44);
+      pool.addColorStop(0, `rgba(${f.rgb}, ${(0.22 * intensity * beatPulse).toFixed(3)})`);
+      pool.addColorStop(1, `rgba(${f.rgb}, 0)`);
+      ctx.fillStyle = pool;
+      ctx.beginPath();
+      ctx.ellipse(f.tx, f.ty, 44, 24, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Mini sparkling disco ball gleam above the DJ booth
+    const dbx = 204;
+    const dby = 104;
+    ctx.fillStyle = `rgba(255, 250, 235, ${(0.55 + beatPulse * 0.35).toFixed(3)})`;
+    ctx.fillRect(dbx - 5, dby - 5, 10, 10);
+    ctx.fillStyle = `rgba(255, 110, 215, ${(0.45 * intensity).toFixed(3)})`;
+    ctx.fillRect(dbx - 3, dby - 3, 2, 2);
+    ctx.fillStyle = `rgba(80, 240, 228, ${(0.45 * intensity).toFixed(3)})`;
+    ctx.fillRect(dbx + 2, dby + 1, 2, 2);
+    if (playing) {
+      const glintX = dbx + Math.sin(t * 2.1) * 4;
+      const glintY = dby + Math.cos(t * 1.7) * 4;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.fillRect(Math.round(glintX), Math.round(glintY), 2, 2);
+    }
+
+    ctx.restore();
+  }
+
+  private computeKunuState(
+    anchor: Vec2,
+    tableOrigin: Vec2,
+    tableRect: { x: number; y: number; width: number; height: number },
+    bandElapsedMs: number,
+    totalDurationMs: number,
+  ): {
+    x: number;
+    y: number;
+    sortY: number;
+    facingLeft: boolean;
+    alpha: number;
+    underTable: boolean;
+    standingUp: boolean;
+    excitedBounce: number;
+  } {
+    const startDelay = 950;
+    const exitStart = Math.max(RABBIT_BAND_ENTER_MS, totalDurationMs - RABBIT_BAND_EXIT_MS);
+    const tableFrontSortY = tableRect.y + tableRect.height - 6;
+    const underTableSortY = tableRect.y + tableRect.height - 24;
+    const hiddenX = tableOrigin.x + 8;
+    const hiddenY = tableRect.y + tableRect.height - 6;
+
+    if (bandElapsedMs < startDelay) {
+      return {
+        x: hiddenX,
+        y: hiddenY,
+        sortY: underTableSortY,
+        facingLeft: false,
+        alpha: 0,
+        underTable: true,
+        standingUp: false,
+        excitedBounce: 0,
+      };
+    }
+
+    const easeOut = (t: number) => 1 - (1 - t) * (1 - t);
+    const easeIn = (t: number) => t * t;
+
+    // 1. Exit phase: big excited finale jump, then scamper back beneath the cake table
+    if (bandElapsedMs >= exitStart) {
+      const exitDuration = Math.max(400, totalDurationMs - exitStart);
+      const u = clamp((bandElapsedMs - exitStart) / exitDuration, 0, 1);
+      if (u < 0.34) {
+        const jt = u / 0.34;
+        const bx = clamp(anchor.x + 26, PLAYABLE_BOUNDS.minX + 36, PLAYABLE_BOUNDS.maxX - 36);
+        const by = clamp(anchor.y - 24, PLAYABLE_BOUNDS.minY + 42, PLAYABLE_BOUNDS.maxY - 32);
+        return {
+          x: bx,
+          y: by - Math.sin(jt * Math.PI) * 28,
+          sortY: by,
+          facingLeft: true,
+          alpha: 1,
+          underTable: false,
+          standingUp: true,
+          excitedBounce: 1,
+        };
+      }
+      const k = easeIn((u - 0.34) / 0.66);
+      const startX = clamp(anchor.x + 26, PLAYABLE_BOUNDS.minX + 36, PLAYABLE_BOUNDS.maxX - 36);
+      const startY = clamp(anchor.y - 24, PLAYABLE_BOUNDS.minY + 42, PLAYABLE_BOUNDS.maxY - 32);
+      const x = startX + (hiddenX - startX) * k;
+      const y = startY + (hiddenY - startY) * k - Math.abs(Math.sin(bandElapsedMs * 0.018)) * 7 * (1 - k);
+      const under = k > 0.72;
+      return {
+        x,
+        y,
+        sortY: under ? underTableSortY : Math.max(tableFrontSortY + 2, y),
+        facingLeft: hiddenX < startX,
+        alpha: under ? clamp(1 - (k - 0.72) / 0.28, 0, 1) : 1,
+        underTable: under,
+        standingUp: false,
+        excitedBounce: 0.4,
+      };
+    }
+
+    // 2. Emergence phase: Kunu pops out from underneath the cake table right after the guitarist!
+    const emergeEnd = startDelay + 1150;
+    if (bandElapsedMs < emergeEnd) {
+      const tE = clamp((bandElapsedMs - startDelay) / 1150, 0, 1);
+      const peekX = tableRect.x + tableRect.width + 22;
+      const peekY = tableRect.y + tableRect.height + 4;
+      const x = hiddenX + (peekX - hiddenX) * easeOut(tE);
+      const y = hiddenY + (peekY - hiddenY) * easeOut(tE) - Math.abs(Math.sin(tE * Math.PI * 2)) * 12;
+      const pastSkirt = x > tableRect.x + tableRect.width - 8;
+      return {
+        x,
+        y,
+        sortY: pastSkirt ? tableFrontSortY + 5 : underTableSortY,
+        facingLeft: false,
+        alpha: clamp(tE * 2.6, 0, 1),
+        underTable: !pastSkirt,
+        standingUp: false,
+        excitedBounce: 0.8,
+      };
+    }
+
+    // 3. Independent excited pet choreography behind & around the Birthday Boy!
+    const sec = (bandElapsedMs - emergeEnd) / 1000;
+    // Playful non-robotic figure-8 / darting behind BB / occasional sprint toward cake table & back
+    const pauseCycle = sec % 4.4;
+    const isStandingAndLooking = pauseCycle > 3.25 && pauseCycle < 4.15;
+    const popperJump =
+      Math.abs(bandElapsedMs - 6200) < 420 ||
+      Math.abs(bandElapsedMs - 9800) < 420 ||
+      Math.abs(bandElapsedMs - 12800) < 420;
+
+    let ox: number;
+    let oy: number;
+    if (isStandingAndLooking) {
+      // Stop playfully behind/beside Birthday Boy and stand on hind legs to cheer!
+      const side = Math.floor(sec / 4.4) % 2 === 0 ? -1 : 1;
+      ox = side * 34;
+      oy = -28;
+    } else if ((sec % 7.5) > 5.8) {
+      // Excited quick dart toward cake table and back!
+      const dt = ((sec % 7.5) - 5.8) / 1.7;
+      const ping = Math.sin(dt * Math.PI);
+      const toTableX = (tableOrigin.x - anchor.x) * 0.7;
+      const toTableY = (tableRect.y + tableRect.height + 16 - anchor.y) * 0.7;
+      ox = Math.sin(sec * 2.5) * 32 + toTableX * ping;
+      oy = -28 + toTableY * ping;
+    } else {
+      // Energetic figure-8 weaving behind & around Birthday Boy
+      ox = Math.sin(sec * 2.35) * 58 + Math.sin(sec * 5.1) * 10;
+      oy = -28 + Math.sin(sec * 4.7) * 18;
+    }
+
+    const x = clamp(anchor.x + ox, PLAYABLE_BOUNDS.minX + 34, PLAYABLE_BOUNDS.maxX - 34);
+    const y = clamp(anchor.y + oy, PLAYABLE_BOUNDS.minY + 42, PLAYABLE_BOUNDS.maxY - 28);
+    const bounceAmp = popperJump ? 18 : isStandingAndLooking ? 6 : 9;
+    const hopY = Math.abs(Math.sin(sec * (popperJump ? 10 : 7.8))) * bounceAmp;
+
+    return {
+      x: Math.round(x),
+      y: Math.round(y - hopY),
+      sortY: y,
+      facingLeft: isStandingAndLooking ? x > anchor.x : Math.cos(sec * 2.35) < 0,
+      alpha: 1,
+      underTable: false,
+      standingUp: isStandingAndLooking || popperJump,
+      excitedBounce: popperJump ? 1 : isStandingAndLooking ? 0.6 : 0.4,
+    };
+  }
+
+  private drawKunuRabbit(
+    ctx: CanvasRenderingContext2D,
+    kunu: {
+      x: number;
+      y: number;
+      sortY: number;
+      facingLeft: boolean;
+      alpha: number;
+      underTable: boolean;
+      standingUp: boolean;
+      excitedBounce: number;
+    },
+    elapsedMs: number,
+    tableRect: { x: number; y: number; width: number; height: number },
+    postLightmapOverlays?: Array<(targetCtx: CanvasRenderingContext2D) => void>,
+  ): void {
+    const t = elapsedMs * 0.011;
+    const earWiggle = Math.sin(t * 1.9) * 0.28;
+    const tailWag = Math.round(Math.sin(t * 2.6) * 1.5);
+    const stretchY = kunu.standingUp ? 1.14 : 1;
+    const stretchX = kunu.standingUp ? 0.92 : 1;
+
+    ctx.save();
+    ctx.globalAlpha = kunu.alpha;
+    if (kunu.underTable) {
+      const skirtBottom = tableRect.y + tableRect.height - 2;
+      ctx.beginPath();
+      ctx.rect(tableRect.x - 120, tableRect.y - 40, tableRect.width + 240, skirtBottom - (tableRect.y - 40) + 18);
+      ctx.clip();
+    }
+
+    // Grounded shadow anchored at sortY
+    ctx.fillStyle = 'rgba(24, 10, 6, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(kunu.x, kunu.sortY + 3, 9, 3.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(kunu.x, kunu.y);
+    ctx.scale(kunu.facingLeft ? -stretchX : stretchX, stretchY);
+
+    // Cute cream wagging bobtail
+    ctx.fillStyle = '#ffe9db';
+    ctx.fillRect(-10, -10 + tailWag, 5, 5);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(-9, -9 + tailWag, 2, 2);
+
+    // Tiny paws
+    ctx.fillStyle = '#a82222';
+    ctx.fillRect(-5, -3, 4, 4);
+    ctx.fillRect(2, -3, 4, 4);
+
+    // Signature vibrant crimson-red fur body + soft cream chest patch
+    ctx.fillStyle = '#d63838';
+    ctx.fillRect(-7, -13, 14, 11);
+    ctx.fillStyle = '#ff6b6b';
+    ctx.fillRect(-6, -12, 5, 4);
+    ctx.fillStyle = '#ffe9db';
+    ctx.fillRect(-3, -10, 6, 6);
+
+    // Golden pet collar + tiny heart bell tag!
+    ctx.fillStyle = '#f2c14e';
+    ctx.fillRect(-6, -14, 12, 2);
+    ctx.fillStyle = '#ff66a3';
+    ctx.fillRect(1, -12, 3, 3);
+
+    // Cute rounded crimson head
+    ctx.fillStyle = '#d63838';
+    ctx.fillRect(-8, -25, 16, 12);
+    ctx.fillStyle = '#5c1414';
+    ctx.fillRect(-8, -26, 16, 1);
+    ctx.fillRect(-9, -25, 1, 11);
+    ctx.fillRect(8, -25, 1, 11);
+    ctx.fillStyle = '#ff6b6b';
+    ctx.fillRect(-6, -24, 6, 2);
+
+    // Expressive tall floppy crimson ears with soft blush inner ear
+    ctx.save();
+    ctx.translate(-4, -25);
+    ctx.rotate(-0.2 + earWiggle);
+    ctx.fillStyle = '#d63838';
+    ctx.fillRect(-3, -13, 5, 14);
+    ctx.fillStyle = '#ffb5c2';
+    ctx.fillRect(-1.5, -10, 2, 9);
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(4, -25);
+    ctx.rotate(0.2 - earWiggle * 0.9);
+    ctx.fillStyle = '#d63838';
+    ctx.fillRect(-2, -13, 5, 14);
+    ctx.fillStyle = '#ffb5c2';
+    ctx.fillRect(-0.5, -10, 2, 9);
+    ctx.restore();
+
+    // Sparkling dark eyes, rosy cheeks & tiny pink nose
+    ctx.fillStyle = '#240f0f';
+    ctx.fillRect(-4, -20, 2, 3);
+    ctx.fillRect(3, -20, 2, 3);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(-4, -20, 1, 1);
+    ctx.fillRect(3, -20, 1, 1);
+    ctx.fillStyle = '#ffb3c6';
+    ctx.fillRect(0, -17, 2, 2);
+    ctx.fillStyle = 'rgba(255, 180, 200, 0.72)';
+    ctx.fillRect(-6, -17, 2, 2);
+    ctx.fillRect(4, -17, 2, 2);
+
+    // Excited raised front paws when standing up!
+    if (kunu.standingUp) {
+      ctx.fillStyle = '#ff6b6b';
+      ctx.fillRect(-8, -16, 3, 5);
+      ctx.fillRect(6, -16, 3, 5);
+    }
+
+    ctx.restore();
+
+    // Clean small "Kunu" badge + excited heart icon kept crisp above lightmap
+    if (postLightmapOverlays) {
+      const labelY = kunu.y - 44;
+      postLightmapOverlays.push((targetCtx) => {
+        targetCtx.save();
+        targetCtx.font = 'bold 9px "DM Sans", sans-serif';
+        targetCtx.textAlign = 'center';
+        targetCtx.fillStyle = 'rgba(30, 12, 12, 0.75)';
+        targetCtx.fillRect(kunu.x - 16, labelY - 9, 32, 12);
+        targetCtx.fillStyle = '#ffccd5';
+        targetCtx.fillText('Kunu', kunu.x, labelY);
+        if (kunu.standingUp) {
+          targetCtx.font = '10px system-ui, sans-serif';
+          targetCtx.fillText('❤️', kunu.x, labelY - 12);
+        }
+        targetCtx.restore();
+      });
+    }
+  }
+
+  private drawParadeCelebrationFx(
+    ctx: CanvasRenderingContext2D,
+    center: Vec2,
+    bandElapsedMs: number,
+    totalDurationMs: number,
+    elapsedMs: number,
+  ): void {
+    const progress = clamp(bandElapsedMs / totalDurationMs, 0, 1);
+    const fadeOut = progress > 0.88 ? clamp((1 - progress) / 0.12, 0, 1) : 1;
+
+    ctx.save();
+    // 1. Floating colorful celebratory balloons drifting up around the parade
+    const balloonColors = ['#ff5c8a', '#ffe066', '#4ae3d4', '#b478ff', '#ff9f43', '#7bed9f'];
+    for (let i = 0; i < 10; i++) {
+      const spawnDelay = 2400 + i * 520;
+      if (bandElapsedMs < spawnDelay) continue;
+      const ageSec = (bandElapsedMs - spawnDelay) / 1000;
+      const side = i % 2 === 0 ? -1 : 1;
+      const spreadX = side * (92 + (i % 5) * 34);
+      const bx = center.x + spreadX + Math.sin(elapsedMs * 0.0022 + i * 1.7) * 14;
+      const by = center.y + 42 - ageSec * (32 + (i % 3) * 8);
+      if (by < PLAYABLE_BOUNDS.minY - 30) continue;
+
+      ctx.globalAlpha = 0.88 * fadeOut;
+      // Balloon string
+      ctx.strokeStyle = 'rgba(255, 244, 224, 0.65)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(bx, by + 10);
+      ctx.quadraticCurveTo(bx - 4, by + 20, bx + Math.sin(elapsedMs * 0.003 + i) * 3, by + 28);
+      ctx.stroke();
+
+      // Pixel-art balloon body
+      ctx.fillStyle = balloonColors[i % balloonColors.length];
+      ctx.beginPath();
+      ctx.ellipse(Math.round(bx), Math.round(by), 8, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.fillRect(Math.round(bx - 4), Math.round(by - 5), 3, 4);
+    }
+
+    // 2. Staggered party-popper cones & crisp streamer bursts
+    const popperTimes = [600, 6200, 9800, 12800, 14100];
+    for (let p = 0; p < popperTimes.length; p++) {
+      const dt = bandElapsedMs - popperTimes[p];
+      if (dt < 0 || dt > 1200) continue;
+      const k = dt / 1200;
+      const side = p % 2 === 0 ? -1 : 1;
+      const px = clamp(
+        center.x + side * (p === popperTimes.length - 1 ? 0 : 108),
+        PLAYABLE_BOUNDS.minX + 60,
+        PLAYABLE_BOUNDS.maxX - 60,
+      );
+      const py = clamp(center.y - 36, PLAYABLE_BOUNDS.minY + 40, PLAYABLE_BOUNDS.maxY - 80);
+
+      // Brief bright starburst flash right at pop moment
+      if (k < 0.25) {
+        ctx.globalAlpha = (1 - k / 0.25) * 0.9;
+        ctx.fillStyle = '#fff5b8';
+        const r = 10 + k * 50;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Colorful curly streamer ribbons fanning outward
+      ctx.globalAlpha = (1 - k) * 0.92;
+      for (let s = 0; s < 6; s++) {
+        const ang = -Math.PI * 0.85 + (s / 5) * Math.PI * 0.7;
+        const dist = 18 + k * 68;
+        const sx = px + Math.cos(ang) * dist;
+        const sy = py + Math.sin(ang) * dist + k * k * 28;
+        ctx.strokeStyle = balloonColors[(s + p) % balloonColors.length];
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx - Math.cos(ang) * 10, sy - Math.sin(ang) * 10 + Math.sin(k * 16 + s) * 4);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
   dispose(): void {
     for (let i = 0; i < this.particlePool.length; i++) {
       this.particlePool[i].active = false;
@@ -4224,6 +5149,10 @@ export class Renderer {
     this.emojiPops.length = 0;
     this.emojiPopTimers.clear();
     this.tvImageCache.clear();
+    this.floorPlayerLastTile.clear();
+    this.floorPlayerLastSparkMs.clear();
+    this.floorRipples.length = 0;
+    this.playerFloorGlow.clear();
     this.assets.clear();
   }
 }

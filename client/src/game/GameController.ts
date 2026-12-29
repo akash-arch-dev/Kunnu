@@ -951,8 +951,8 @@ export class GameController {
     this.renderer.spawnConfettiShower(this.world.width, 64);
     triggerHaptic('celebrate');
     this.callbacks.onBannerToast({
-      title: 'Rabbit Band Surprise!',
-      subtitle: '8 musicians jumped out from under the cake table!',
+      title: 'Rabbit Band & Kunu Surprise!',
+      subtitle: '8 musicians + Kunu jumped out from under the cake table!',
       tone: 'gold',
     });
   }

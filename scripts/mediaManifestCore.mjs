@@ -131,6 +131,24 @@ export function discoverMediaLibrary(mediaRootDir) {
     BAND_SUPPORTED_EXTENSIONS,
     '/assets/media/birthday-band/arrangement',
   );
+  const birthdayBandEntrance = scanCategory(
+    path.join(birthdayBandDir, 'entrance'),
+    'band_entrance',
+    BAND_SUPPORTED_EXTENSIONS,
+    '/assets/media/birthday-band/entrance',
+  );
+  const birthdayBandPoppers = scanCategory(
+    path.join(birthdayBandDir, 'party-poppers'),
+    'band_popper',
+    BAND_SUPPORTED_EXTENSIONS,
+    '/assets/media/birthday-band/party-poppers',
+  );
+  const birthdayBandBalloons = scanCategory(
+    path.join(birthdayBandDir, 'balloons'),
+    'band_balloon',
+    BAND_SUPPORTED_EXTENSIONS,
+    '/assets/media/birthday-band/balloons',
+  );
 
   const birthdayBandStems = {};
   for (const instrument of BIRTHDAY_BAND_INSTRUMENTS) {
@@ -150,6 +168,9 @@ export function discoverMediaLibrary(mediaRootDir) {
     },
     birthdayBand,
     birthdayBandArrangement,
+    birthdayBandEntrance,
+    birthdayBandPoppers,
+    birthdayBandBalloons,
     birthdayBandStems,
   };
 }
@@ -163,6 +184,9 @@ export function renderMediaManifestTs(library) {
   const slapMemesJson = JSON.stringify(library.memes?.slap ?? [], null, 2);
   const birthdayBandJson = JSON.stringify(library.birthdayBand ?? [], null, 2);
   const birthdayBandArrJson = JSON.stringify(library.birthdayBandArrangement ?? [], null, 2);
+  const birthdayBandEntranceJson = JSON.stringify(library.birthdayBandEntrance ?? [], null, 2);
+  const birthdayBandPoppersJson = JSON.stringify(library.birthdayBandPoppers ?? [], null, 2);
+  const birthdayBandBalloonsJson = JSON.stringify(library.birthdayBandBalloons ?? [], null, 2);
   const stemsObj = {};
   for (const instrument of BIRTHDAY_BAND_INSTRUMENTS) {
     stemsObj[instrument] = library.birthdayBandStems?.[instrument] ?? [];
@@ -221,6 +245,12 @@ export const MEME_SLAP_ITEMS: readonly MemeMediaItem[] = ${slapMemesJson};
 export const BIRTHDAY_BAND_MEDIA_ITEMS: readonly BirthdayBandMediaItem[] = ${birthdayBandJson};
 
 export const BIRTHDAY_BAND_ARRANGEMENTS: readonly BirthdayBandMediaItem[] = ${birthdayBandArrJson};
+
+export const BIRTHDAY_BAND_ENTRANCE_ITEMS: readonly BirthdayBandMediaItem[] = ${birthdayBandEntranceJson};
+
+export const BIRTHDAY_BAND_POPPER_ITEMS: readonly BirthdayBandMediaItem[] = ${birthdayBandPoppersJson};
+
+export const BIRTHDAY_BAND_BALLOON_ITEMS: readonly BirthdayBandMediaItem[] = ${birthdayBandBalloonsJson};
 
 export const BIRTHDAY_BAND_STEMS: Record<BandInstrument, readonly BirthdayBandMediaItem[]> = ${birthdayBandStemsJson};
 `;

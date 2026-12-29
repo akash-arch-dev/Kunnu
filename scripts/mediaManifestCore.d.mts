@@ -24,6 +24,9 @@ export interface DiscoveredMediaLibrary {
   };
   birthdayBand: MediaLibraryEntry[];
   birthdayBandArrangement: MediaLibraryEntry[];
+  birthdayBandEntrance?: MediaLibraryEntry[];
+  birthdayBandPoppers?: MediaLibraryEntry[];
+  birthdayBandBalloons?: MediaLibraryEntry[];
   birthdayBandStems: Record<BandInstrument, MediaLibraryEntry[]>;
 }
 

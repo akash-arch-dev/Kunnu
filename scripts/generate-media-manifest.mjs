@@ -16,6 +16,9 @@ fs.mkdirSync(path.join(mediaRootDir, 'tv'), { recursive: true });
 fs.mkdirSync(path.join(mediaRootDir, 'dj'), { recursive: true });
 fs.mkdirSync(path.join(mediaRootDir, 'memes', 'slap'), { recursive: true });
 fs.mkdirSync(path.join(mediaRootDir, 'birthday-band'), { recursive: true });
+fs.mkdirSync(path.join(mediaRootDir, 'birthday-band', 'entrance'), { recursive: true });
+fs.mkdirSync(path.join(mediaRootDir, 'birthday-band', 'party-poppers'), { recursive: true });
+fs.mkdirSync(path.join(mediaRootDir, 'birthday-band', 'balloons'), { recursive: true });
 fs.mkdirSync(outputDir, { recursive: true });
 
 const library = discoverMediaLibrary(mediaRootDir);

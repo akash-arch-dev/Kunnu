@@ -127,10 +127,19 @@ export const SLAP_ANIMATION_MS = 480;
 export const SLAP_STUN_DURATION_MS = 300; // Brief funny reaction stun on victim
 export const SLAP_STUN_IMMUNITY_MS = 900; // Prevents rapid multi-slaps from stun-locking victim
 
-export const RABBIT_BAND_DURATION_MS = 14_500; // Full 12–15s celebration length
-export const RABBIT_BAND_EMERGE_MS = 2_000; // 0–2s emerge secretly from under cake table
-export const RABBIT_BAND_ENTER_MS = 4_600; // 2–4.6s hop & gather into band formation
-export const RABBIT_BAND_EXIT_MS = 2_400; // 12.1–14.5s finale dance & dive back beneath table
+export const RABBIT_BAND_DURATION_MS = 16_500; // Full 15–18s celebration length
+export const RABBIT_BAND_EMERGE_MS = 2_600; // 0–2.6s surprise + guitar first + staggered emergence under table
+export const RABBIT_BAND_ENTER_MS = 6_000; // 2.6–6.0s hop & gather around Birthday Boy into loose circle
+export const RABBIT_BAND_EXIT_MS = 2_500; // 14.0–16.5s grand finale pose, Kunu jump & return beneath table
+
+export const DJ_DANCE_FLOOR = {
+  x: 84,
+  y: 198,
+  width: 240,
+  height: 112,
+  cols: 8,
+  rows: 4,
+} as const;
 
 export const CAKE_BALL_SPEED = 460; // px/sec
 export const CAKE_BALL_RADIUS = 8;
