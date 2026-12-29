@@ -100,17 +100,6 @@ function isBirthdayBoyInviteRoute(): boolean {
   return /^\/kunu+\/?$/i.test(window.location.pathname);
 }
 
-function detectTouchOrMobile(): boolean {
-  if (typeof window === 'undefined') {
-    return false;
-  }
-  const hasTouch =
-    navigator.maxTouchPoints > 0 ||
-    window.matchMedia('(pointer: coarse)').matches ||
-    'ontouchstart' in window;
-  return hasTouch || window.innerWidth < 1024;
-}
-
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const controllerRef = useRef<GameController | null>(null);
@@ -125,7 +114,7 @@ export function App() {
   const [rttMs, setRttMs] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [externalError, setExternalError] = useState<string | null>(null);
-  const [showTouchControls, setShowTouchControls] = useState<boolean>(() => detectTouchOrMobile());
+  const [showTouchControls, setShowTouchControls] = useState<boolean>(true);
   const [playersDrawerOpen, setPlayersDrawerOpen] = useState(false);
 
   const [activeModal, setActiveModal] = useState<
@@ -225,21 +214,6 @@ export function App() {
       controllerRef.current = null;
     };
   }, [showToast]);
-
-  // Automatically enable touch controls when rotating/resizing into a mobile layout.
-  useEffect(() => {
-    const onResize = () => {
-      if (detectTouchOrMobile()) {
-        setShowTouchControls(true);
-      }
-    };
-    window.addEventListener('resize', onResize);
-    window.addEventListener('orientationchange', onResize);
-    return () => {
-      window.removeEventListener('resize', onResize);
-      window.removeEventListener('orientationchange', onResize);
-    };
-  }, []);
 
   // Close active modal on Escape for desktop convenience.
   useEffect(() => {
@@ -679,9 +653,6 @@ export function App() {
                   >
                     <CakeSlice className="h-4 w-4" aria-hidden="true" />
                     <span>Put Cake on Table</span>
-                    <span className="ml-0.5 rounded bg-black/30 px-1 py-0.5 font-mono text-[10px]">
-                      E
-                    </span>
                   </button>
                 )}
 
@@ -704,9 +675,6 @@ export function App() {
                   >
                     <Target className="h-4 w-4" aria-hidden="true" />
                     <span>{eligibility.hasFreshCake ? 'Throw Cake' : 'Throw Slice'}</span>
-                    <span className="ml-0.5 rounded bg-black/30 px-1 py-0.5 font-mono text-[10px]">
-                      Click
-                    </span>
                   </button>
                 )}
 
@@ -723,9 +691,6 @@ export function App() {
                         ? 'Stand Up'
                         : `Sit on ${eligibility.nearSeat?.label ?? 'Seat'}`}
                     </span>
-                    <span className="ml-0.5 rounded bg-black/30 px-1 py-0.5 font-mono text-[10px]">
-                      E
-                    </span>
                   </button>
                 )}
 
@@ -739,9 +704,6 @@ export function App() {
                     <Gamepad2 className="h-4 w-4" aria-hidden="true" />
                     <span>
                       {miniGameLobby ? 'Join Infested Cake' : 'Mini-Games'}
-                    </span>
-                    <span className="ml-0.5 rounded bg-black/30 px-1 py-0.5 font-mono text-[10px]">
-                      G
                     </span>
                   </button>
                 )}
@@ -763,9 +725,6 @@ export function App() {
                     >
                       <Refrigerator className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{eligibility.fridgeIsOpen ? 'Close Fridge' : 'Open Fridge'}</span>
-                      <span className="ml-0.5 rounded bg-black/30 px-1 py-0.5 font-mono text-[10px]">
-                        E
-                      </span>
                     </button>
                     {eligibility.canTakeFridgeCake && (
                       <button
@@ -828,9 +787,6 @@ export function App() {
                       <Sun className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Room On</span>
                     </button>
-                    <span className="ml-1 rounded bg-[#362218] px-1.5 py-0.5 font-mono text-[10px] text-[#bfa692]">
-                      L
-                    </span>
                   </div>
                 )}
 
@@ -866,11 +822,6 @@ export function App() {
                         >
                           <span>{eligibility.allWindowsClosed ? 'Open All' : 'Close All'}</span>
                         </button>
-                        {!eligibility.nearFireplace && eligibility.nearCandleTarget !== 'banquet' && (
-                          <span className="rounded bg-[#362218] px-1.5 py-0.5 font-mono text-[10px] text-[#bfa692]">
-                            E
-                          </span>
-                        )}
                       </>
                     )}
 
@@ -887,9 +838,6 @@ export function App() {
                       >
                         <Flame className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{eligibility.fireplaceLit ? 'Put Out Fire' : 'Light Fire'}</span>
-                        <span className="ml-0.5 rounded bg-black/30 px-1 py-0.5 font-mono text-[10px]">
-                          E
-                        </span>
                       </button>
                     )}
 
@@ -912,13 +860,6 @@ export function App() {
                         <span>
                           {eligibility.isNearestCandleLit ? 'Blow Candles' : 'Light Candles'}
                         </span>
-                        <span className="ml-0.5 rounded bg-black/30 px-1 py-0.5 font-mono text-[10px]">
-                          {eligibility.nearCandleTarget === 'cake' ||
-                          eligibility.nearFireplace ||
-                          eligibility.nearWindowIndex !== null
-                            ? 'C'
-                            : 'E'}
-                        </span>
                       </button>
                     )}
                   </div>
@@ -933,7 +874,7 @@ export function App() {
                   type="button"
                   data-testid="mobile-btn-open-minigames"
                   onClick={() => setActiveModal('minigames')}
-                  className="rpg-panel absolute top-3 left-1/2 z-20 inline-flex h-10 -translate-x-1/2 items-center gap-2 rounded-xl border-2 border-[#f2c14e] bg-[#4c2d14]/95 px-4 text-xs font-bold text-[#fff2c7] shadow-lg active:scale-95"
+                  className="rpg-panel touch-control absolute bottom-[138px] left-4 z-20 inline-flex h-11 items-center gap-2 rounded-xl border-2 border-[#f2c14e] bg-[#4c2d14]/95 px-4 text-xs font-bold text-[#fff2c7] shadow-lg active:scale-95"
                 >
                   <Gamepad2 className="h-4 w-4" aria-hidden="true" />
                   <span>{miniGameLobby ? 'Join Infested Cake' : 'Mini-Games'}</span>

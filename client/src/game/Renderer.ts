@@ -3154,7 +3154,7 @@ export class Renderer {
     const bob = Math.sin(elapsedMs * 0.005) * 2;
     const cx = Math.round(prompt.position.x);
     const cy = Math.round(prompt.position.y - 36 + bob);
-    const fullText = `[${prompt.keyLabel}] ${prompt.actionLabel}`;
+    const fullText = prompt.actionLabel;
 
     ctx.save();
     ctx.font = '600 11px "DM Sans", system-ui, sans-serif';

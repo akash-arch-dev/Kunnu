@@ -216,7 +216,7 @@ export function JoinScreen({
           </button>
         </form>
 
-        <div className="mt-4 flex items-center justify-between border-t border-[#4b3121] pt-3 text-xs text-[#b59d8b]">
+        <div className="mt-4 flex items-center justify-center border-t border-[#4b3121] pt-3 text-xs text-[#b59d8b]">
           <span className="flex items-center gap-2" data-testid="connection-status">
             <span
               className={`h-2 w-2 rounded-full ${CONNECTION_DOT_CLASSES[connectionState]}`}
@@ -224,7 +224,6 @@ export function JoinScreen({
             />
             <span>{CONNECTION_LABELS[connectionState]}</span>
           </span>
-          <span>Joystick on touch · WASD</span>
         </div>
       </section>
     </div>

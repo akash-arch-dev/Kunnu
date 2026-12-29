@@ -398,32 +398,10 @@ export function GameSidebar({
 }) {
   return (
     <aside
-      aria-label="Room players and controls"
-      className="hidden w-60 shrink-0 flex-col justify-between border-l border-[#4a3021] bg-[#20140f] p-4 lg:flex"
+      aria-label="Room players"
+      className="hidden w-60 shrink-0 flex-col border-l border-[#4a3021] bg-[#20140f] p-4 lg:flex"
     >
       <PlayerListContent snapshot={snapshot} localPlayerId={localPlayerId} notice={notice} />
-
-      <div className="border-t border-[#3a2519] pt-4 text-xs text-[#b59d8a]">
-        <div className="mb-2 font-medium text-[#e6d2bf]">Controls</div>
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[#a68c79]">Move</span>
-            <span className="font-mono text-[#eedbc6]">WASD / Arrows</span>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[#a68c79]">Interact</span>
-            <span className="font-mono text-[#eedbc6]">E</span>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[#a68c79]">Throw cake</span>
-            <span className="font-mono text-[#eedbc6]">Space / F</span>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[#a68c79]">Emotes</span>
-            <span className="font-mono text-[#eedbc6]">1 – 6</span>
-          </div>
-        </div>
-      </div>
     </aside>
   );
 }

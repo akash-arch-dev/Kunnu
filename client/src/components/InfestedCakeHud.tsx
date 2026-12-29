@@ -158,26 +158,15 @@ export function InfestedCakeHud({
         </div>
       )}
 
-      {/* Bottom Bar: Desktop hints & item status OR Mobile Pointer Controls */}
+      {/* Bottom Bar: Touch Joystick & Action Buttons */}
       {!isFinished && (
         <div className="flex items-end justify-between gap-2">
-          {/* Mobile Joystick */}
           {showTouchControls ? (
             <div className="pointer-events-auto">
               <VirtualJoystick onChange={onJoystickChange} disabled={snapshot.phase !== 'ACTIVE'} />
             </div>
           ) : (
-            <div className="rpg-panel pointer-events-auto hidden flex-wrap items-center gap-2 rounded-lg border border-[#5a3b29] bg-[#21140f]/90 px-3 py-2 text-[11px] text-[#e6cfba] sm:flex">
-              <span><kbd className="rounded bg-black/40 px-1.5 py-0.5 font-mono">WASD</kbd> Move</span>
-              <span><kbd className="rounded bg-black/40 px-1.5 py-0.5 font-mono">Space/Click</kbd> Throw</span>
-              <span><kbd className="rounded bg-black/40 px-1.5 py-0.5 font-mono">E/H</kbd> {isBb ? 'Investigate' : 'Hide / Grab'}</span>
-              {!isBb && (
-                <>
-                  <span><kbd className="rounded bg-black/40 px-1.5 py-0.5 font-mono">Hold R</kbd> Revive</span>
-                  <span><kbd className="rounded bg-black/40 px-1.5 py-0.5 font-mono">Q</kbd> Ability</span>
-                </>
-              )}
-            </div>
+            <div />
           )}
 
           {/* Status & Action Buttons */}

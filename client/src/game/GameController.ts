@@ -1,7 +1,13 @@
 import {
   EMOTE_META,
+  IC_ARENA_COLLIDERS,
   IC_ARENA_HEIGHT,
   IC_ARENA_WIDTH,
+  IC_BB_MOVE_SPEED,
+  IC_FRIEND_MOVE_SPEED,
+  IC_FROSTING_SLOW_FACTOR,
+  IC_PLAYABLE_BOUNDS,
+  IC_PLAYER_RADIUS,
   PARTY_ROOM_WORLD,
   PARTY_ZONES,
   TEASING_EMOTES,
@@ -11,6 +17,7 @@ import {
   getEffectiveChillIntensity,
   getFireplaceWarmthAt,
   isRoomInCompleteDarkness,
+  stepPlayerMovement,
   type CandleTargetId,
   type DjAction,
   type GameEvent,
@@ -128,6 +135,9 @@ export class GameController {
   private readonly miniGameRenderer = new InfestedCakeRenderer();
   private miniGameSnapshot: InfestedCakeMatchSnapshot | null = null;
   private miniGameInputSeq = 1;
+  private miniGamePredictedLocalPos: { x: number; y: number } | null = null;
+  private miniGamePredictedFacing: 'up' | 'down' | 'left' | 'right' = 'down';
+  private miniGameRenderPlayers = new Map<string, { x: number; y: number }>();
   private smoothedLocalChill = 0;
   private lastReportedLocalChill = -1;
   private lastReportedWarmingByFire = false;
@@ -562,9 +572,32 @@ export class GameController {
         this.miniGameSnapshot = snapshot;
         if (snapshot) {
           this.camera.setArenaMode(true, IC_ARENA_WIDTH, IC_ARENA_HEIGHT);
+          const local = snapshot.players.find((p) => p.playerId === this.localPlayerId);
+          if (local) {
+            if (!this.miniGamePredictedLocalPos) {
+              this.miniGamePredictedLocalPos = { x: local.position.x, y: local.position.y };
+              this.miniGamePredictedFacing = local.facing;
+            } else {
+              const err = Math.hypot(
+                local.position.x - this.miniGamePredictedLocalPos.x,
+                local.position.y - this.miniGamePredictedLocalPos.y,
+              );
+              // Snap if teleported/respawned/ejected; otherwise smoothly correct small drift.
+              if (err > 48 || local.hidingSpotId || local.lifeState !== 'alive') {
+                this.miniGamePredictedLocalPos.x = local.position.x;
+                this.miniGamePredictedLocalPos.y = local.position.y;
+                this.miniGamePredictedFacing = local.facing;
+              } else if (err > 2) {
+                this.miniGamePredictedLocalPos.x += (local.position.x - this.miniGamePredictedLocalPos.x) * 0.25;
+                this.miniGamePredictedLocalPos.y += (local.position.y - this.miniGamePredictedLocalPos.y) * 0.25;
+              }
+            }
+          }
         } else {
           this.camera.setArenaMode(false);
           this.miniGameRenderer.clearFx();
+          this.miniGamePredictedLocalPos = null;
+          this.miniGameRenderPlayers.clear();
           this.shouldSnapCamera = true;
         }
         this.callbacks.onMiniGameSnapshotChange?.(snapshot);
@@ -1202,6 +1235,8 @@ export class GameController {
     this.cakeAim = null;
     this.canvasAimPointerId = null;
     this.miniGameSnapshot = null;
+    this.miniGamePredictedLocalPos = null;
+    this.miniGameRenderPlayers.clear();
     this.miniGameRenderer.clearFx();
     this.camera.setArenaMode(false);
     this.entityManager.clear();
@@ -1415,11 +1450,42 @@ export class GameController {
     }
     const moveVec = this.inputManager.getMovementVector();
     if (this.isInMiniGameArena()) {
+      const dt = Math.min(0.055, Math.max(0.001, dtSeconds));
+      const snap = this.miniGameSnapshot;
+      const mgLocal = snap?.players.find((p) => p.playerId === this.localPlayerId);
+      if (snap && snap.phase === 'ACTIVE' && mgLocal && mgLocal.lifeState === 'alive' && !mgLocal.hidingSpotId) {
+        const now = snap.serverTime;
+        const canMove = !(mgLocal.role === 'birthday_boy' && (!snap.bbReleased || now < mgLocal.stunnedUntil));
+        if (canMove && Math.hypot(moveVec.x, moveVec.y) > 0.01) {
+          const speed =
+            mgLocal.role === 'birthday_boy'
+              ? now < mgLocal.slowedUntil
+                ? IC_BB_MOVE_SPEED * IC_FROSTING_SLOW_FACTOR
+                : IC_BB_MOVE_SPEED
+              : IC_FRIEND_MOVE_SPEED;
+          const base = this.miniGamePredictedLocalPos ?? mgLocal.position;
+          const step = stepPlayerMovement(
+            base,
+            this.miniGamePredictedFacing,
+            moveVec.x,
+            moveVec.y,
+            dt,
+            {
+              speed,
+              radius: IC_PLAYER_RADIUS,
+              bounds: IC_PLAYABLE_BOUNDS,
+              colliders: IC_ARENA_COLLIDERS,
+            },
+          );
+          this.miniGamePredictedLocalPos = { x: step.position.x, y: step.position.y };
+          this.miniGamePredictedFacing = step.facing;
+        }
+      }
       this.network.sendInput({
         seq: this.miniGameInputSeq++,
         moveX: moveVec.x,
         moveY: moveVec.y,
-        dt: Math.min(0.055, Math.max(0.001, dtSeconds)),
+        dt,
         timestamp: Date.now(),
       });
       return;
@@ -1435,7 +1501,30 @@ export class GameController {
       return;
     }
     if (this.inRoom && this.miniGameSnapshot) {
-      const mgLocal = this.miniGameSnapshot.players.find((p) => p.playerId === this.localPlayerId);
+      const lerpAlpha = 1 - Math.exp(-Math.min(Math.max(dtMs, 0), 100) * 0.018);
+      const smoothedPlayers = this.miniGameSnapshot.players.map((p) => {
+        if (p.playerId === this.localPlayerId && this.miniGamePredictedLocalPos) {
+          return {
+            ...p,
+            position: this.miniGamePredictedLocalPos,
+            facing: this.miniGamePredictedFacing,
+          };
+        }
+        const prev = this.miniGameRenderPlayers.get(p.playerId);
+        if (!prev || Math.hypot(p.position.x - prev.x, p.position.y - prev.y) > 96) {
+          const next = { x: p.position.x, y: p.position.y };
+          this.miniGameRenderPlayers.set(p.playerId, next);
+          return p;
+        }
+        prev.x += (p.position.x - prev.x) * lerpAlpha;
+        prev.y += (p.position.y - prev.y) * lerpAlpha;
+        return { ...p, position: { x: prev.x, y: prev.y } };
+      });
+      const renderSnapshot: InfestedCakeMatchSnapshot = {
+        ...this.miniGameSnapshot,
+        players: smoothedPlayers,
+      };
+      const mgLocal = smoothedPlayers.find((p) => p.playerId === this.localPlayerId);
       const target = mgLocal ? mgLocal.position : { x: IC_ARENA_WIDTH * 0.5, y: IC_ARENA_HEIGHT * 0.5 };
       this.camera.follow(target, dtMs, true);
       const transform = this.camera.computeTransform(this.containerWidth, this.containerHeight);
@@ -1445,7 +1534,7 @@ export class GameController {
       }
       this.miniGameRenderer.render(
         this.ctx,
-        this.miniGameSnapshot,
+        renderSnapshot,
         transform,
         this.localPlayerId,
         this.containerWidth,

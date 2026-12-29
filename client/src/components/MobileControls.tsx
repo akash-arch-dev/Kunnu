@@ -134,53 +134,82 @@ function CakeAimJoystick({
   onFire: (aimX?: number, aimY?: number) => void;
 }) {
   const baseRef = useRef<HTMLDivElement | null>(null);
+  const knobRef = useRef<HTMLDivElement | null>(null);
+  const centerRef = useRef<{ x: number; y: number } | null>(null);
   const pointerIdRef = useRef<number | null>(null);
   const aimVecRef = useRef<{ x: number; y: number } | null>(null);
-  const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [aiming, setAiming] = useState(false);
+
+  const onAimChangeRef = useRef(onAimChange);
+  onAimChangeRef.current = onAimChange;
+
+  const setKnobTransform = useCallback((x: number, y: number) => {
+    const knob = knobRef.current;
+    if (knob) {
+      knob.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+    }
+  }, []);
+
+  const cacheCenter = useCallback(() => {
+    const base = baseRef.current;
+    if (!base) return null;
+    const rect = base.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const center = { x: rect.left + rect.width * 0.5, y: rect.top + rect.height * 0.5 };
+    centerRef.current = center;
+    return center;
+  }, []);
 
   const updateFromPoint = useCallback(
     (clientX: number, clientY: number) => {
-      const base = baseRef.current;
-      if (!base) return;
-      const rect = base.getBoundingClientRect();
-      const centerX = rect.left + rect.width * 0.5;
-      const centerY = rect.top + rect.height * 0.5;
-      const dx = clientX - centerX;
-      const dy = clientY - centerY;
+      const center = centerRef.current ?? cacheCenter();
+      if (!center) return;
+      const dx = clientX - center.x;
+      const dy = clientY - center.y;
       const dist = Math.hypot(dx, dy);
-      const clamped = Math.min(dist, AIM_MAX_RADIUS);
-      const angle = dist > 0.001 ? Math.atan2(dy, dx) : 0;
-      const offsetX = dist > 0.001 ? Math.cos(angle) * clamped : 0;
-      const offsetY = dist > 0.001 ? Math.sin(angle) * clamped : 0;
+      if (dist <= 0.001) {
+        setKnobTransform(0, 0);
+        if (aimVecRef.current !== null) {
+          aimVecRef.current = null;
+          onAimChangeRef.current(null);
+        }
+        return;
+      }
+      const clamped = dist > AIM_MAX_RADIUS ? AIM_MAX_RADIUS : dist;
+      const dirX = dx / dist;
+      const dirY = dy / dist;
 
-      setKnobOffset({ x: offsetX, y: offsetY });
+      setKnobTransform(dirX * clamped, dirY * clamped);
 
       if (clamped / AIM_MAX_RADIUS < AIM_DEAD_ZONE) {
-        aimVecRef.current = null;
-        onAimChange(null);
+        if (aimVecRef.current !== null) {
+          aimVecRef.current = null;
+          onAimChangeRef.current(null);
+        }
       } else {
-        const dir = { x: Math.cos(angle), y: Math.sin(angle) };
+        const dir = { x: dirX, y: dirY };
         aimVecRef.current = dir;
-        onAimChange(dir);
+        onAimChangeRef.current(dir);
       }
     },
-    [onAimChange],
+    [cacheCenter, setKnobTransform],
   );
 
   const cancelAim = useCallback(() => {
     pointerIdRef.current = null;
+    centerRef.current = null;
     aimVecRef.current = null;
     setAiming(false);
-    setKnobOffset({ x: 0, y: 0 });
-    onAimChange(null);
-  }, [onAimChange]);
+    setKnobTransform(0, 0);
+    onAimChangeRef.current(null);
+  }, [setKnobTransform]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (disabled || pointerIdRef.current !== null) return;
     event.preventDefault();
     event.stopPropagation();
     pointerIdRef.current = event.pointerId;
+    cacheCenter();
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
@@ -228,14 +257,14 @@ function CakeAimJoystick({
     <div
       ref={baseRef}
       role="application"
-      aria-label="Cake aim joystick — drag to aim, release to fire"
+      aria-label="Cake aim joystick"
       data-testid="btn-action-cake"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handleCancel}
       onLostPointerCapture={handleCancel}
-      className={`touch-control pointer-events-auto relative flex h-[88px] w-[88px] items-center justify-center rounded-full border-2 backdrop-blur-[2px] transition-colors select-none landscape:h-[82px] landscape:w-[82px] ${
+      className={`touch-control pointer-events-auto relative flex h-[88px] w-[88px] items-center justify-center rounded-full border-2 backdrop-blur-[2px] select-none landscape:h-[82px] landscape:w-[82px] ${
         aiming
           ? 'border-[#ffe5a3] bg-[#5c2320]/75 shadow-[0_0_22px_rgba(255,140,165,0.45)]'
           : 'border-[#ffd9a0]/75 bg-[#3b1c19]/65 shadow-[0_6px_18px_rgba(0,0,0,0.45)]'
@@ -267,11 +296,12 @@ function CakeAimJoystick({
 
       {/* Draggable frosting thumb knob */}
       <div
+        ref={knobRef}
         aria-hidden="true"
         style={{
-          transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
+          transform: 'translate3d(0px, 0px, 0)',
         }}
-        className={`pointer-events-none absolute flex h-12 w-12 flex-col items-center justify-center rounded-full border-2 shadow-lg transition-colors ${
+        className={`pointer-events-none absolute flex h-12 w-12 flex-col items-center justify-center rounded-full border-2 shadow-lg will-change-transform ${
           aiming
             ? 'border-white bg-[#d95b4e] text-[#fff8ee]'
             : 'border-[#ffe2b3] bg-[#b8473c]/95 text-[#fff7eb]'
