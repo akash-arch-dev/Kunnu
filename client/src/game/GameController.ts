@@ -114,6 +114,7 @@ export class GameController {
   private canvasPointerCleanup: (() => void) | null = null;
   private readonly throwAnimByPlayer = new Map<string, number>();
   private readonly hitFlashByPlayer = new Map<string, number>();
+  private readonly slapRecoilByPlayer = new Map<string, { until: number; dirX: number; dirY: number }>();
   private smoothedLocalChill = 0;
   private lastReportedLocalChill = -1;
   private lastReportedWarmingByFire = false;
@@ -453,7 +454,52 @@ export class GameController {
               }
             }
           }
-          if (meta.category === 'dance' || meta.category === 'action') {
+          if (event.emote === 'slap') {
+            this.audio.playSfx('slap');
+            triggerHaptic('hit');
+            const actor = this.latestSnapshot?.players.find((p) => p.id === event.playerId);
+            const target = event.targetPlayerId
+              ? this.latestSnapshot?.players.find((p) => p.id === event.targetPlayerId)
+              : undefined;
+            if (target) {
+              const dx = actor ? target.position.x - actor.position.x : 1;
+              const dy = actor ? target.position.y - actor.position.y : 0;
+              const len = Math.hypot(dx, dy) || 1;
+              this.hitFlashByPlayer.set(target.id, now + 260);
+              this.slapRecoilByPlayer.set(target.id, {
+                until: now + 900,
+                dirX: dx / len,
+                dirY: dy / len,
+              });
+              this.renderer.spawnBurst(
+                target.position.x,
+                target.position.y - 24,
+                ['#ff8fa3', '#ffe082', '#ffffff', '#ff5c8a'],
+                14,
+                115,
+              );
+              this.renderer.spawnImpactText(
+                target.position.x,
+                target.position.y - 36,
+                'SLAP!',
+                '#ffd6dc',
+              );
+              this.renderer.triggerScreenShake(6, 175);
+            } else if (actor) {
+              this.renderer.spawnBurst(
+                actor.position.x,
+                actor.position.y - 22,
+                ['#ff8fa3', '#ffe082'],
+                10,
+                85,
+              );
+            }
+            this.callbacks.onBannerToast({
+              title: `👋 ${event.playerName} slapped ${event.targetName ?? 'someone'}!`,
+              subtitle: 'Cheeky teasing slap!',
+              tone: 'fun',
+            });
+          } else if (meta.category === 'dance' || meta.category === 'action') {
             const actor = this.latestSnapshot?.players.find((p) => p.id === event.playerId);
             if (actor) {
               const burstColors =
@@ -884,9 +930,9 @@ export class GameController {
     return { ok: false, message: res.error.message };
   }
 
-  async sendEmote(emote: PartyEmote, groupId?: string): Promise<void> {
+  async sendEmote(emote: PartyEmote, groupId?: string, targetPlayerId?: string): Promise<void> {
     this.audio.unlock();
-    const res = await this.network.sendEmote(emote, groupId);
+    const res = await this.network.sendEmote(emote, groupId, targetPlayerId);
     if (!res.ok) {
       this.callbacks.onEventNotice(res.error.message);
     }
@@ -904,7 +950,8 @@ export class GameController {
     let active: PartyEmote | null = null;
     if (this.localPlayerId) {
       const bubble = this.emotes.find((e) => e.playerId === this.localPlayerId && e.expiresAt > now);
-      if (bubble && EMOTE_META[bubble.emote].category !== 'quick') {
+      const cat = bubble ? EMOTE_META[bubble.emote].category : null;
+      if (bubble && cat !== 'quick' && cat !== 'tease') {
         active = bubble.emote;
       }
     }
@@ -1362,6 +1409,7 @@ export class GameController {
               : null,
           throwAnimByPlayer: this.throwAnimByPlayer,
           hitFlashByPlayer: this.hitFlashByPlayer,
+          slapRecoilByPlayer: this.slapRecoilByPlayer,
         },
       },
     );

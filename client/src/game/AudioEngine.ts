@@ -1,4 +1,4 @@
-import { DJ_TRACKS, type DjState, type DjTrackInfo } from '@shared/index.ts';
+import { DJ_TRACKS, SLAP_SOUND_URL, type DjState, type DjTrackInfo } from '@shared/index.ts';
 
 export type SfxKind =
   | 'pop'
@@ -10,6 +10,7 @@ export type SfxKind =
   | 'smear'
   | 'throw'
   | 'hit'
+  | 'slap'
   | 'gift_send'
   | 'gift_open'
   | 'finale';
@@ -32,6 +33,7 @@ export class AudioEngine {
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private audioEl: HTMLAudioElement | null = null;
+  private slapAudioEl: HTMLAudioElement | null = null;
   private currentAudioUrl: string | null = null;
   private playbackGeneration = 0;
   private synthTimer: ReturnType<typeof setInterval> | null = null;
@@ -125,6 +127,45 @@ export class AudioEngine {
       this.audioEl.volume = Math.max(0, Math.min(1, effectiveMusic * 0.85));
       this.audioEl.muted = this.settings.muted;
     }
+    if (this.slapAudioEl) {
+      this.slapAudioEl.volume = Math.max(0, Math.min(1, effectiveSfx));
+      this.slapAudioEl.muted = this.settings.muted;
+    }
+  }
+
+  private ensureSlapAudioElement(): HTMLAudioElement | null {
+    if (typeof Audio === 'undefined') return null;
+    if (!this.slapAudioEl) {
+      try {
+        const el = new Audio(SLAP_SOUND_URL);
+        el.preload = 'auto';
+        el.volume = this.settings.muted ? 0 : Math.max(0, Math.min(1, this.settings.sfxVolume));
+        el.muted = this.settings.muted;
+        this.slapAudioEl = el;
+      } catch {
+        return null;
+      }
+    }
+    return this.slapAudioEl;
+  }
+
+  private playSlapAudio(): boolean {
+    const el = this.ensureSlapAudioElement();
+    if (!el) return false;
+    try {
+      el.volume = this.settings.muted ? 0 : Math.max(0, Math.min(1, this.settings.sfxVolume));
+      el.muted = this.settings.muted;
+      el.currentTime = 0;
+      const playPromise = el.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          // Autoplay or transient decode error: safely ignore
+        });
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private ensureContext(): AudioContext | null {
@@ -180,6 +221,7 @@ export class AudioEngine {
    * Called on the first user pointer/keyboard gesture to unlock Web Audio & HTML5 audio.
    */
   unlock(): void {
+    this.ensureSlapAudioElement();
     const ctx = this.ensureContext();
     if (ctx && ctx.state === 'suspended') {
       void ctx
@@ -475,11 +517,20 @@ export class AudioEngine {
 
   playSfx(kind: SfxKind): void {
     if (this.settings.muted || this.settings.sfxVolume <= 0.01) return;
+    if (kind === 'slap') {
+      if (this.playSlapAudio()) {
+        return;
+      }
+    }
     const ctx = this.ensureContext();
     const out = this.sfxGain;
     if (!ctx || !out || ctx.state !== 'running') return;
 
     switch (kind) {
+      case 'slap':
+        this.playNoiseBurst(0.08, 2200, 0.72, out);
+        this.playNote(180, 0.09, 'triangle', 0.45, out, 65);
+        break;
       case 'pop':
         this.playNoiseBurst(0.09, 1450, 0.58, out);
         this.playNote(310, 0.08, 'sine', 0.36, out, 85);
@@ -544,6 +595,11 @@ export class AudioEngine {
       this.audioEl.src = '';
       this.audioEl = null;
       this.currentAudioUrl = null;
+    }
+    if (this.slapAudioEl) {
+      this.slapAudioEl.pause();
+      this.slapAudioEl.src = '';
+      this.slapAudioEl = null;
     }
     if (this.ctx) {
       void this.ctx.close().catch(() => {});

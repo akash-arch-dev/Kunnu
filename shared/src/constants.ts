@@ -84,6 +84,7 @@ export const INTERACTION_RANGE_WINDOW = 165;
 export const INTERACTION_RANGE_FIREPLACE = 148;
 export const INTERACTION_RANGE_CANDLES = 138;
 export const INTERACTION_RANGE_FRIDGE = 145;
+export const INTERACTION_RANGE_SLAP = 112;
 
 export const COOLDOWN_DJ_MS = 220;
 export const COOLDOWN_BALLOON_POP_MS = 180;
@@ -94,6 +95,7 @@ export const COOLDOWN_AMBIANCE_MS = 180;
 export const COOLDOWN_FRIDGE_MS = 180;
 export const COOLDOWN_THROW_MS = 800;
 export const COOLDOWN_EMOTE_MS = 1200;
+export const COOLDOWN_SLAP_MS = 20_000;
 
 export const CAKE_BALL_SPEED = 460; // px/sec
 export const CAKE_BALL_RADIUS = 8;
@@ -138,6 +140,7 @@ export const EFFECT_CAKE_SMEARED = 'cake_smeared';
 export const EFFECT_CAKE_FED = 'cake_fed';
 
 export const UPLOADED_TRACK_URL = '/assets/aistudio/muc_c97cecc3.mp3';
+export const SLAP_SOUND_URL = '/assets/aistudio/freesound_community-hard-slap-46388_4cb085b8.mp3';
 
 export interface DjTrackInfo {
   index: number;
@@ -235,10 +238,11 @@ export const PARTY_EMOTES = [
   'group_conga',
   'group_circle',
   'group_wave',
+  'slap',
 ] as const;
 export type PartyEmote = (typeof PARTY_EMOTES)[number];
 
-export type EmoteCategory = 'quick' | 'dance' | 'action' | 'couple' | 'group';
+export type EmoteCategory = 'quick' | 'dance' | 'action' | 'tease' | 'couple' | 'group';
 
 export interface EmoteMeta {
   label: string;
@@ -330,6 +334,13 @@ export const EMOTE_META: Record<PartyEmote, EmoteMeta> = {
     category: 'group',
     durationMs: 8000,
     maxParticipants: 4,
+  },
+  slap: {
+    label: 'Teasing Slap',
+    shortLabel: 'Slap',
+    symbol: '👋',
+    category: 'tease',
+    durationMs: 1400,
   },
 };
 

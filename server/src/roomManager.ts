@@ -6,6 +6,7 @@ import {
   COOLDOWN_CAKE_ACTION_MS,
   COOLDOWN_DJ_MS,
   COOLDOWN_EMOTE_MS,
+  COOLDOWN_SLAP_MS,
   COOLDOWN_GIFT_MS,
   COOLDOWN_THROW_MS,
   COOLDOWN_AMBIANCE_MS,
@@ -18,6 +19,7 @@ import {
   INTERACTION_RANGE_COUPLE_DANCE,
   INTERACTION_RANGE_GROUP_DANCE,
   INTERACTION_RANGE_PLAYER,
+  INTERACTION_RANGE_SLAP,
   ITEM_TYPE_FRESH_CAKE,
   MAIN_ROOM_CODE,
   MAX_FRIENDS_PER_ROOM,
@@ -30,6 +32,7 @@ import {
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
   SIMULATION_TICK_RATE,
+  distanceBetween,
   findNearestSeat,
   findSeatById,
   getHeldSliceId,
@@ -1726,6 +1729,7 @@ export class RoomManager {
     emote: PartyEmote,
     eventId?: string,
     joinGroupId?: string,
+    targetPlayerId?: string,
   ): RoomActionResult<EmoteBroadcastEvent> {
     const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
     if (!ctx.ok) return ctx;
@@ -1734,6 +1738,108 @@ export class RoomManager {
 
     if (room.interaction.isDuplicateEvent(eventId)) {
       return { ok: false, error: { code: 'ALREADY_DONE', message: 'Duplicate emote ignored.' } };
+    }
+
+    const meta = EMOTE_META[emote];
+
+    if (emote === 'slap') {
+      const players = Array.from(room.players.values());
+      let target = targetPlayerId
+        ? players.find(
+            (p) =>
+              p.id === targetPlayerId &&
+              p.id !== player.id &&
+              p.connectionStatus === 'connected',
+          ) ?? null
+        : null;
+
+      if (target) {
+        if (!isWithinRange(player.position, target.position, INTERACTION_RANGE_SLAP)) {
+          return {
+            ok: false,
+            error: {
+              code: 'OUT_OF_RANGE',
+              message: `Walk closer to ${target.name} to give them a teasing slap!`,
+            },
+          };
+        }
+      } else {
+        let bestDist = INTERACTION_RANGE_SLAP;
+        for (const candidate of players) {
+          if (candidate.id === player.id) continue;
+          if (candidate.connectionStatus !== 'connected') continue;
+          const dist = distanceBetween(player.position, candidate.position);
+          if (dist <= bestDist) {
+            bestDist = dist;
+            target = candidate;
+          }
+        }
+      }
+
+      if (!target) {
+        return {
+          ok: false,
+          error: {
+            code: 'OUT_OF_RANGE',
+            message: 'Walk closer to someone to give them a teasing slap!',
+          },
+        };
+      }
+
+      const slapRemainingMs = room.interaction.getRemainingCooldownMs(
+        player.id,
+        `slap:${target.id}`,
+        COOLDOWN_SLAP_MS,
+        now,
+      );
+      if (slapRemainingMs > 0) {
+        const remainingSec = Math.max(1, Math.ceil(slapRemainingMs / 1000));
+        return {
+          ok: false,
+          error: {
+            code: 'COOLDOWN',
+            message: `Wait ${remainingSec}s before slapping ${target.name} again!`,
+          },
+        };
+      }
+
+      const cdErr = room.interaction.checkCooldown(player.id, 'emote', COOLDOWN_EMOTE_MS, now);
+      if (cdErr) return { ok: false, error: cdErr };
+
+      room.interaction.markCooldown(player.id, 'emote', now);
+      room.interaction.markCooldown(player.id, `slap:${target.id}`, now);
+      room.interaction.recordEventId(eventId);
+
+      // Face attacker toward the slapped friend
+      const dx = target.position.x - player.position.x;
+      const dy = target.position.y - player.position.y;
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        player.facing = dx >= 0 ? 'right' : 'left';
+      } else {
+        player.facing = dy >= 0 ? 'down' : 'up';
+      }
+
+      for (const [id, group] of room.activeDanceGroups) {
+        if (group.participantIds.includes(player.id)) {
+          group.participantIds = group.participantIds.filter((pid) => pid !== player.id);
+          if (group.participantIds.length === 0) {
+            room.activeDanceGroups.delete(id);
+          }
+        }
+      }
+
+      const event: EmoteBroadcastEvent = {
+        roomCode: room.code,
+        playerId: player.id,
+        playerName: player.name,
+        emote,
+        durationMs: meta.durationMs,
+        targetPlayerId: target.id,
+        targetName: target.name,
+        timestamp: now,
+      };
+      this.options.onEmote?.(room.code, event);
+      return { ok: true, data: event };
     }
 
     const cdErr = room.interaction.checkCooldown(player.id, 'emote', COOLDOWN_EMOTE_MS, now);
@@ -1749,7 +1855,6 @@ export class RoomManager {
       }
     }
 
-    const meta = EMOTE_META[emote];
     const isMultiPlayerDance = meta.category === 'couple' || meta.category === 'group';
 
     if (!isMultiPlayerDance) {

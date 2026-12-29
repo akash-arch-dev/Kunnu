@@ -409,9 +409,13 @@ export class NetworkClient {
     );
   }
 
-  sendEmote(emote: PartyEmote, groupId?: string): Promise<RoomActionResult<EmoteBroadcastEvent>> {
+  sendEmote(
+    emote: PartyEmote,
+    groupId?: string,
+    targetPlayerId?: string,
+  ): Promise<RoomActionResult<EmoteBroadcastEvent>> {
     return this.emitAction((socket, cb) =>
-      socket.emit('emote:send', { emote, groupId, eventId: makeEventId('emt') }, cb),
+      socket.emit('emote:send', { emote, groupId, targetPlayerId, eventId: makeEventId('emt') }, cb),
     );
   }
 

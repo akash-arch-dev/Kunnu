@@ -1,5 +1,11 @@
 import type { SyntheticEvent } from 'react';
-import { EMOTE_META, PARTY_EMOTES, type EmoteCategory, type PartyEmote } from '@shared/index.ts';
+import {
+  COOLDOWN_SLAP_MS,
+  EMOTE_META,
+  PARTY_EMOTES,
+  type EmoteCategory,
+  type PartyEmote,
+} from '@shared/index.ts';
 
 interface EmotePickerProps {
   onSelect: (emote: PartyEmote) => void;
@@ -11,6 +17,7 @@ const SECTION_STYLE: Record<EmoteCategory, string> = {
   quick: 'border-[#5a3c29] bg-[#332118] text-[#fff2dc] hover:border-[#f2c14e] hover:bg-[#493022]',
   dance: 'border-[#b8863d]/70 bg-[#3d2914] text-[#fff1c7] hover:border-[#ffe082] hover:bg-[#523719]',
   action: 'border-[#b8863d]/70 bg-[#3d2914] text-[#fff1c7] hover:border-[#ffe082] hover:bg-[#523719]',
+  tease: 'border-[#e06a6a]/85 bg-[#451d20] text-[#ffe8e8] hover:border-[#ff9a9e] hover:bg-[#5c262a]',
   couple: 'border-[#c46b94]/80 bg-[#3e1d2f] text-[#ffe8f2] hover:border-[#ff9ec7] hover:bg-[#542740]',
   group: 'border-[#529cb8]/80 bg-[#17303f] text-[#e6f8ff] hover:border-[#85dcff] hover:bg-[#214559]',
 };
@@ -19,6 +26,7 @@ const QUICK_EMOTES = PARTY_EMOTES.filter((e) => EMOTE_META[e].category === 'quic
 const SOLO_MOVE_EMOTES = PARTY_EMOTES.filter(
   (e) => EMOTE_META[e].category === 'dance' || EMOTE_META[e].category === 'action',
 );
+const TEASE_EMOTES = PARTY_EMOTES.filter((e) => EMOTE_META[e].category === 'tease');
 const COUPLE_EMOTES = PARTY_EMOTES.filter((e) => EMOTE_META[e].category === 'couple');
 const GROUP_EMOTES = PARTY_EMOTES.filter((e) => EMOTE_META[e].category === 'group');
 
@@ -97,6 +105,43 @@ export function EmotePicker({ onSelect, testIdPrefix = 'emote', compact = false 
           })}
         </div>
       </div>
+
+      {/* Teasing actions */}
+      {TEASE_EMOTES.length > 0 && (
+        <div>
+          <div className="mb-1 text-[9px] font-bold tracking-wider text-[#ff9a9e] uppercase">
+            Teasing
+          </div>
+          <div className="grid grid-cols-1 gap-1">
+            {TEASE_EMOTES.map((emote) => {
+              const meta = EMOTE_META[emote];
+              const cdLabel = emote === 'slap' ? `${Math.round(COOLDOWN_SLAP_MS / 1000)}s cd` : formatDuration(meta.durationMs);
+              return (
+                <button
+                  key={emote}
+                  type="button"
+                  data-testid={`${testIdPrefix}-${emote}`}
+                  title={`${meta.label} (${cdLabel} per person)`}
+                  aria-label={`${meta.label} (${cdLabel} per person)`}
+                  onClick={compact ? undefined : (e) => trigger(e, emote)}
+                  onPointerDown={compact ? (e) => trigger(e, emote) : undefined}
+                  className={`touch-control flex h-9 items-center justify-between gap-1.5 rounded-lg border px-2.5 text-left transition-transform active:scale-95 ${SECTION_STYLE.tease}`}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="text-sm leading-none" aria-hidden="true">
+                      {meta.symbol}
+                    </span>
+                    <span className="truncate text-[11px] font-semibold">{meta.label}</span>
+                  </span>
+                  <span className="shrink-0 rounded bg-black/30 px-1.5 py-0.5 font-mono text-[9px] text-[#ffc7c9]">
+                    {cdLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Couple dances (2 players) */}
       <div>

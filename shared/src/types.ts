@@ -411,6 +411,7 @@ export interface GiftOpenedEvent {
 export interface EmoteSendPayload {
   emote: PartyEmote;
   groupId?: string;
+  targetPlayerId?: string;
   eventId?: string;
 }
 
@@ -422,6 +423,8 @@ export interface EmoteBroadcastEvent {
   durationMs?: number;
   groupId?: string;
   participantIds?: string[];
+  targetPlayerId?: string;
+  targetName?: string;
   timestamp: number;
 }
 

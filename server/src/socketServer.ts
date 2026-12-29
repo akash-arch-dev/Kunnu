@@ -508,7 +508,13 @@ export function attachGameSocketServer(
       }
       safeAck(
         callback,
-        roomManager.sendEmote(socket.id, parsed.data.emote, parsed.data.eventId, parsed.data.groupId),
+        roomManager.sendEmote(
+          socket.id,
+          parsed.data.emote,
+          parsed.data.eventId,
+          parsed.data.groupId,
+          parsed.data.targetPlayerId,
+        ),
       );
     });
 

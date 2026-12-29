@@ -490,7 +490,7 @@ export function buildStaticWorldCanvas(): HTMLCanvasElement {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const labels: Array<{ x: number; y: number; text: string; bg: string; fg: string }> = [
-    { x: 226, y: 306, text: 'DJ CORNER', bg: 'rgba(30, 18, 44, 0.72)', fg: '#e5cffc' },
+    { x: 204, y: 334, text: 'DJ CORNER', bg: 'rgba(30, 18, 44, 0.72)', fg: '#e5cffc' },
     { x: 1336, y: 142, text: 'BALLOON AREA', bg: 'rgba(58, 28, 40, 0.72)', fg: '#ffdfec' },
     { x: 800, y: 572, text: 'CAKE AREA', bg: 'rgba(72, 26, 24, 0.72)', fg: '#ffe5a3' },
     { x: 242, y: 722, text: 'SOCIAL AREA', bg: 'rgba(28, 52, 46, 0.72)', fg: '#d4f2ea' },
