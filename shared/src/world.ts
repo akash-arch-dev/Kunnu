@@ -39,7 +39,8 @@ export type FurnitureKind =
   | 'tall_tree'
   | 'floor_lamp'
   | 'record_stand'
-  | 'tv_stand';
+  | 'tv_stand'
+  | 'cake_fridge';
 
 export interface FurnitureProp {
   id: string;
@@ -302,6 +303,13 @@ export const PARTY_ROOM_WORLD: WorldDefinition = {
       rect: { x: 1124, y: 40, width: 92, height: 104 },
       collider: { x: 1128, y: 96, width: 84, height: 42 },
       sortY: 138,
+    },
+    {
+      id: 'fridge_cake_wall',
+      kind: 'cake_fridge',
+      rect: { x: 1028, y: 74, width: 80, height: 78 },
+      collider: { x: 1032, y: 108, width: 72, height: 38 },
+      sortY: 146,
     },
 
     // === ZONE 1: DJ CORNER (Upper-Left) ===

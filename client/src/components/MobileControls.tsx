@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
+  Armchair,
   CakeSlice,
   Disc3,
   Flame,
@@ -9,9 +10,11 @@ import {
   Moon,
   PanelTopClose,
   PanelTopOpen,
+  Refrigerator,
   Scissors,
   Smile,
   Sparkles,
+  Square,
   Sun,
   Target,
   Tv,
@@ -44,6 +47,9 @@ interface MobileControlsProps {
   onToggleWindow: (windowIndex?: number) => void;
   onToggleFireplace: () => void;
   onToggleCandles: (candleTarget?: CandleTargetId) => void;
+  onToggleFridge: () => void;
+  onTakeFridgeCake: () => void;
+  onPlaceFreshCake: () => void;
   onOpenGift: () => void;
   onUnlockCake: () => void;
   onCutCake: () => void;
@@ -51,6 +57,9 @@ interface MobileControlsProps {
   onFeed: () => void;
   onSmear: () => void;
   onSendEmote: (emote: PartyEmote, groupId?: string) => void;
+  onCancelDance?: () => void;
+  onToggleSeat?: (seatId?: string) => void;
+  activeDance?: PartyEmote | null;
   joinableDance?: JoinableDanceInvite | null;
 }
 
@@ -115,10 +124,12 @@ const AIM_DEAD_ZONE = 0.16;
  */
 function CakeAimJoystick({
   disabled,
+  throwLabel = 'CAKE',
   onAimChange,
   onFire,
 }: {
   disabled: boolean;
+  throwLabel?: string;
   onAimChange: (aim: { x: number; y: number } | null) => void;
   onFire: (aimX?: number, aimY?: number) => void;
 }) {
@@ -268,7 +279,7 @@ function CakeAimJoystick({
       >
         <Target className="h-4 w-4" aria-hidden="true" />
         <span className="font-display text-[8px] leading-none font-bold tracking-wide">
-          {aiming ? 'AIM' : 'CAKE'}
+          {aiming ? 'AIM' : throwLabel}
         </span>
       </div>
     </div>
@@ -374,6 +385,9 @@ export function MobileControls({
   onToggleWindow,
   onToggleFireplace,
   onToggleCandles,
+  onToggleFridge,
+  onTakeFridgeCake,
+  onPlaceFreshCake,
   onOpenGift,
   onUnlockCake,
   onCutCake,
@@ -381,6 +395,9 @@ export function MobileControls({
   onFeed,
   onSmear,
   onSendEmote,
+  onCancelDance,
+  onToggleSeat,
+  activeDance,
   joinableDance,
 }: MobileControlsProps) {
   const [emoteOpen, setEmoteOpen] = useState(false);
@@ -438,6 +455,17 @@ export function MobileControls({
             />
           )}
 
+          {eligibility.canPlaceFreshCake && (
+            <PointerActionButton
+              testId="btn-action-place-cake"
+              label="SET CAKE"
+              accent="gold"
+              disabled={disabled}
+              icon={<CakeSlice className="h-4 w-4" aria-hidden="true" />}
+              onTrigger={onPlaceFreshCake}
+            />
+          )}
+
           {eligibility.canUnlockCake && (
             <PointerActionButton
               testId="btn-action-unlock"
@@ -469,6 +497,29 @@ export function MobileControls({
               icon={<CakeSlice className="h-4 w-4" aria-hidden="true" />}
               onTrigger={onTakeSlice}
             />
+          )}
+
+          {eligibility.nearFridge && (
+            <>
+              <PointerActionButton
+                testId="btn-action-fridge"
+                label={eligibility.fridgeIsOpen ? 'CLOSE' : 'FRIDGE'}
+                accent={eligibility.fridgeIsOpen ? 'moon' : 'tv'}
+                disabled={disabled}
+                icon={<Refrigerator className="h-4 w-4" aria-hidden="true" />}
+                onTrigger={onToggleFridge}
+              />
+              {eligibility.canTakeFridgeCake && (
+                <PointerActionButton
+                  testId="btn-action-take-fridge-cake"
+                  label="CAKE"
+                  accent="gold"
+                  disabled={disabled}
+                  icon={<CakeSlice className="h-4 w-4" aria-hidden="true" />}
+                  onTrigger={onTakeFridgeCake}
+                />
+              )}
+            </>
           )}
 
           {eligibility.canFeed && (
@@ -624,21 +675,52 @@ export function MobileControls({
               onTrigger={onOpenGift}
             />
           )}
+
+          {(eligibility.isSitting || eligibility.nearSeat) && onToggleSeat && (
+            <PointerActionButton
+              testId="btn-action-seat"
+              label={eligibility.isSitting ? 'STAND' : 'SIT'}
+              accent={eligibility.isSitting ? 'moon' : 'dj'}
+              disabled={disabled}
+              icon={<Armchair className="h-4 w-4" aria-hidden="true" />}
+              onTrigger={() => onToggleSeat(eligibility.nearSeat?.id)}
+            />
+          )}
         </div>
 
-        {/* Bottom primary row: Emote toggle + CAKE aim joystick */}
+        {/* Bottom primary row: Cancel Dance stacked directly above Emote toggle + CAKE aim joystick */}
         <div className="pointer-events-none flex items-end gap-2.5">
-          <PointerActionButton
-            testId="btn-action-emote"
-            label="EMOTE"
-            accent="neutral"
-            disabled={disabled}
-            icon={<Smile className="h-4 w-4" aria-hidden="true" />}
-            onTrigger={() => setEmoteOpen((prev) => !prev)}
-          />
+          <div className="pointer-events-none flex flex-col items-center gap-1.5">
+            {activeDance && onCancelDance && (
+              <PointerActionButton
+                testId="btn-action-cancel-dance"
+                label="CANCEL"
+                accent="pop"
+                disabled={disabled}
+                icon={<Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />}
+                onTrigger={onCancelDance}
+              />
+            )}
+
+            <PointerActionButton
+              testId="btn-action-emote"
+              label="EMOTE"
+              accent="neutral"
+              disabled={disabled}
+              icon={<Smile className="h-4 w-4" aria-hidden="true" />}
+              onTrigger={() => setEmoteOpen((prev) => !prev)}
+            />
+          </div>
 
           <CakeAimJoystick
             disabled={disabled}
+            throwLabel={
+              eligibility.heldThrowKind === 'whole_cake'
+                ? 'THROW'
+                : eligibility.heldThrowKind === 'cake_slice'
+                  ? 'SLICE'
+                  : 'CAKE'
+            }
             onAimChange={onCakeAimChange}
             onFire={onThrowCake}
           />

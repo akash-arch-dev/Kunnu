@@ -1182,5 +1182,63 @@ export function drawFurnitureProp(ctx: CanvasRenderingContext2D, prop: Furniture
       ctx.fillRect(x + 10, y + 2, width - 20, 2);
       break;
     }
+
+    case 'cake_fridge': {
+      // Built-in wall plaster recess casing & subtle side bump-out framing
+      ctx.fillStyle = '#3b2419';
+      ctx.fillRect(x - 6, y - 4, width + 12, height - 10);
+      ctx.fillStyle = '#8b5a3c';
+      ctx.fillRect(x - 4, y - 2, width + 8, height - 14);
+      // Warm cream/mint recessed arch lip that makes the fridge bump out cleanly
+      ctx.fillStyle = '#5c3c29';
+      ctx.fillRect(x - 2, y + 2, width + 4, height - 14);
+      // Projected floor contact shadow for bump-out depth
+      ctx.fillStyle = 'rgba(20, 11, 7, 0.42)';
+      ctx.fillRect(x - 2, y + height - 6, width + 4, 9);
+
+      // Retro rounded cream/mint fridge body
+      ctx.fillStyle = '#3e5c57';
+      ctx.fillRect(x + 2, y + 2, width - 4, height - 6);
+      // Top bevel highlight (bump-out shelf)
+      ctx.fillStyle = '#d8ece6';
+      ctx.fillRect(x + 4, y + 4, width - 8, 8);
+      ctx.fillStyle = '#b9ddd4';
+      ctx.fillRect(x + 4, y + 10, width - 8, height - 16);
+      // Front glossy cream-mint enamel panels
+      ctx.fillStyle = '#9fc7bd';
+      ctx.fillRect(x + 6, y + 12, width - 12, height - 22);
+      ctx.fillStyle = '#cde8e1';
+      ctx.fillRect(x + 8, y + 14, width - 18, 18);
+      ctx.fillRect(x + 8, y + 36, width - 18, height - 48);
+
+      // Top freezer / main cake compartment chrome seam
+      ctx.fillStyle = '#3a5752';
+      ctx.fillRect(x + 4, y + 33, width - 8, 2);
+
+      // Subtle vertical specular shine on door front
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.fillRect(x + 12, y + 14, 4, height - 30);
+
+      // Brushed chrome door handles (dynamic open door & interior rendered in Renderer)
+      ctx.fillStyle = '#4e5d63';
+      ctx.fillRect(x + width - 16, y + 19, 5, 10);
+      ctx.fillRect(x + width - 16, y + 42, 5, 16);
+      ctx.fillStyle = '#eaf5f8';
+      ctx.fillRect(x + width - 15, y + 20, 2, 8);
+      ctx.fillRect(x + width - 15, y + 43, 2, 14);
+
+      // Lower kickplate & cooling vents
+      ctx.fillStyle = '#2d403d';
+      ctx.fillRect(x + 4, y + height - 8, width - 8, 6);
+      ctx.fillStyle = '#1b2826';
+      for (let vx = x + 10; vx < x + width - 14; vx += 8) {
+        ctx.fillRect(vx, y + height - 6, 5, 2);
+      }
+      // Little steel feet
+      ctx.fillStyle = '#1c1816';
+      ctx.fillRect(x + 6, y + height - 2, 10, 4);
+      ctx.fillRect(x + width - 16, y + height - 2, 10, 4);
+      break;
+    }
   }
 }

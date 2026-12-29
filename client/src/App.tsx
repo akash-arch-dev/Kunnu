@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Armchair,
+  CakeSlice,
   Crown,
   Flame,
   Minimize2,
@@ -7,9 +9,13 @@ import {
   Music,
   PanelTopClose,
   PanelTopOpen,
+  Refrigerator,
   RotateCw,
+  Snowflake,
   Sparkles,
+  Square,
   Sun,
+  Target,
   Wind,
   X,
 } from 'lucide-react';
@@ -119,6 +125,7 @@ export function App() {
   const [revealedGift, setRevealedGift] = useState<GiftOpenedEvent | null>(null);
   const [bannerToast, setBannerToast] = useState<BannerToast | null>(null);
   const [joinableDance, setJoinableDance] = useState<JoinableDanceInvite | null>(null);
+  const [activeDance, setActiveDance] = useState<PartyEmote | null>(null);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>({
@@ -174,6 +181,7 @@ export function App() {
       onAudioErrorChange: (error) => setAudioError(error),
       onAudioSettingsChange: (settings) => setAudioSettings(settings),
       onJoinableDanceChange: (invite) => setJoinableDance(invite),
+      onActiveDanceChange: (emote) => setActiveDance(emote),
     });
 
     controllerRef.current = controller;
@@ -316,8 +324,28 @@ export function App() {
     void controllerRef.current?.toggleCandles(candleTarget);
   }, []);
 
+  const handleToggleFridge = useCallback(() => {
+    void controllerRef.current?.toggleFridge();
+  }, []);
+
+  const handleTakeFridgeCake = useCallback(() => {
+    void controllerRef.current?.takeFridgeCake();
+  }, []);
+
+  const handlePlaceFreshCake = useCallback(() => {
+    void controllerRef.current?.placeFreshCake();
+  }, []);
+
+  const handleToggleSeat = useCallback((seatId?: string) => {
+    void controllerRef.current?.toggleSeat(seatId);
+  }, []);
+
   const handleSendEmote = useCallback((emote: PartyEmote, groupId?: string) => {
     void controllerRef.current?.sendEmote(emote, groupId);
+  }, []);
+
+  const handleCancelDance = useCallback(() => {
+    void controllerRef.current?.cancelActiveDance();
   }, []);
 
   const handleUpdateAudioSettings = useCallback((partial: Partial<AudioSettings>) => {
@@ -451,6 +479,32 @@ export function App() {
             </div>
           )}
 
+          {/* Non-blocking icy frost vignette & badge when the fridge is left open >= 20s */}
+          {isInGame && (snapshot.ambiance?.chillIntensity ?? 0) > 0.01 && (
+            <>
+              <div
+                aria-hidden="true"
+                data-testid="fridge-chill-overlay"
+                className="pointer-events-none fixed inset-0 z-10 transition-opacity duration-500"
+                style={{
+                  opacity: Math.min(1, snapshot.ambiance?.chillIntensity ?? 0),
+                  boxShadow:
+                    'inset 0 0 110px rgba(155, 222, 255, 0.55), inset 0 0 28px rgba(215, 244, 255, 0.65)',
+                }}
+              />
+              {snapshot.ambiance?.fridgeChillActive && (
+                <div
+                  role="status"
+                  data-testid="fridge-chill-badge"
+                  className="pointer-events-none absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-[#a8e2ff]/85 bg-[#123047]/88 px-3 py-1 text-[11px] font-semibold text-[#e6f7ff] shadow-lg backdrop-blur-sm"
+                >
+                  <Snowflake className="h-3.5 w-3.5 animate-pulse text-[#9be0ff]" aria-hidden="true" />
+                  <span>Fridge left open — getting chilly!</span>
+                </div>
+              )}
+            </>
+          )}
+
           {/* Brief celebration / action toast */}
           {isInGame && bannerToast && (
             <div
@@ -469,12 +523,32 @@ export function App() {
           {isInGame &&
             !showTouchControls &&
             activeModal === 'none' &&
-            (joinableDance ||
+            (activeDance ||
+              joinableDance ||
               eligibility.nearDj ||
+              eligibility.nearFridge ||
+              eligibility.canPlaceFreshCake ||
+              (eligibility.hasFreshCake && eligibility.nearCake && eligibility.cakeTableOccupied) ||
+              eligibility.hasFreshCake ||
+              eligibility.hasSlice ||
+              eligibility.isSitting ||
+              eligibility.nearSeat ||
               eligibility.nearWindowIndex !== null ||
               eligibility.nearFireplace ||
               eligibility.nearCandleTarget !== null) && (
               <div className="pointer-events-none absolute bottom-4 left-1/2 z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center justify-center gap-2">
+                {activeDance && (
+                  <button
+                    type="button"
+                    data-testid="desktop-btn-cancel-dance"
+                    onClick={handleCancelDance}
+                    className="rpg-panel pointer-events-auto inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#ff9bb3] bg-[#6e233d]/95 px-3.5 text-xs font-bold text-[#fff0f4] shadow-lg transition-transform hover:scale-105 active:scale-95"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    <span>Cancel {EMOTE_META[activeDance].label}</span>
+                  </button>
+                )}
+
                 {joinableDance && (
                   <button
                     type="button"
@@ -494,6 +568,100 @@ export function App() {
                       {joinableDance.currentCount}/{joinableDance.maxCount})
                     </span>
                   </button>
+                )}
+
+                {eligibility.canPlaceFreshCake && (
+                  <button
+                    type="button"
+                    data-testid="desktop-btn-place-cake"
+                    onClick={handlePlaceFreshCake}
+                    className="rpg-panel pointer-events-auto inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#ffe082] bg-[#7a4b14]/95 px-3.5 text-xs font-bold text-[#fff4cc] shadow-lg transition-transform hover:scale-105 active:scale-95"
+                  >
+                    <CakeSlice className="h-4 w-4" aria-hidden="true" />
+                    <span>Put Cake on Table</span>
+                    <span className="ml-0.5 rounded bg-black/30 px-1 py-0.5 font-mono text-[10px]">
+                      E
+                    </span>
+                  </button>
+                )}
+
+                {eligibility.hasFreshCake && eligibility.nearCake && eligibility.cakeTableOccupied && (
+                  <div
+                    data-testid="desktop-cake-table-occupied-hint"
+                    className="rpg-panel pointer-events-none inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#f29bb0]/75 bg-[#3b1d26]/92 px-3 text-xs font-semibold text-[#ffe6ee]"
+                  >
+                    <CakeSlice className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Finish or throw existing cake first!</span>
+                  </div>
+                )}
+
+                {(eligibility.hasFreshCake || eligibility.hasSlice) && (
+                  <button
+                    type="button"
+                    data-testid="desktop-btn-throw-held-cake"
+                    onClick={() => handleThrowCake()}
+                    className="rpg-panel pointer-events-auto inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#ff9bb3] bg-[#78263b]/95 px-3.5 text-xs font-bold text-[#fff0f4] shadow-lg transition-transform hover:scale-105 active:scale-95"
+                  >
+                    <Target className="h-4 w-4" aria-hidden="true" />
+                    <span>{eligibility.hasFreshCake ? 'Throw Cake' : 'Throw Slice'}</span>
+                    <span className="ml-0.5 rounded bg-black/30 px-1 py-0.5 font-mono text-[10px]">
+                      Click
+                    </span>
+                  </button>
+                )}
+
+                {(eligibility.isSitting || eligibility.nearSeat) && (
+                  <button
+                    type="button"
+                    data-testid="desktop-btn-toggle-seat"
+                    onClick={() => handleToggleSeat(eligibility.nearSeat?.id)}
+                    className="rpg-panel pointer-events-auto inline-flex h-10 items-center gap-2 rounded-xl border-2 border-[#7de0cf] bg-[#1b4a46]/95 px-3.5 text-xs font-bold text-[#e8fffb] shadow-lg transition-transform hover:scale-105 active:scale-95"
+                  >
+                    <Armchair className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {eligibility.isSitting
+                        ? 'Stand Up'
+                        : `Sit on ${eligibility.nearSeat?.label ?? 'Seat'}`}
+                    </span>
+                    <span className="ml-0.5 rounded bg-black/30 px-1 py-0.5 font-mono text-[10px]">
+                      E
+                    </span>
+                  </button>
+                )}
+
+                {eligibility.nearFridge && (
+                  <div
+                    data-testid="desktop-fridge-bar"
+                    className="rpg-panel pointer-events-auto flex items-center gap-1.5 rounded-xl border border-[#8f6142]/90 bg-[#21140f]/92 px-2.5 py-2 backdrop-blur-sm"
+                  >
+                    <button
+                      type="button"
+                      data-testid="desktop-btn-toggle-fridge"
+                      onClick={handleToggleFridge}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                        eligibility.fridgeIsOpen
+                          ? 'border-[#96d9ff]/80 bg-[#1c3d52] text-[#e8f6ff] hover:border-[#c2ebff]'
+                          : 'border-[#7de0cf]/80 bg-[#1d4a45] text-[#e6fffb] hover:border-[#a8f0e4]'
+                      }`}
+                    >
+                      <Refrigerator className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{eligibility.fridgeIsOpen ? 'Close Fridge' : 'Open Fridge'}</span>
+                      <span className="ml-0.5 rounded bg-black/30 px-1 py-0.5 font-mono text-[10px]">
+                        E
+                      </span>
+                    </button>
+                    {eligibility.canTakeFridgeCake && (
+                      <button
+                        type="button"
+                        data-testid="desktop-btn-take-fridge-cake"
+                        onClick={handleTakeFridgeCake}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#ffe082]/90 bg-[#7a4b14] px-2.5 text-xs font-semibold text-[#fff4cc] transition-colors hover:border-white"
+                      >
+                        <CakeSlice className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Take Cake</span>
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 {eligibility.nearDj && (
@@ -657,6 +825,9 @@ export function App() {
               onToggleWindow={handleToggleWindow}
               onToggleFireplace={handleToggleFireplace}
               onToggleCandles={handleToggleCandles}
+              onToggleFridge={handleToggleFridge}
+              onTakeFridgeCake={handleTakeFridgeCake}
+              onPlaceFreshCake={handlePlaceFreshCake}
               onOpenGift={() => setActiveModal(isBirthdayBoy ? 'gift_inbox' : 'gift_compose')}
               onUnlockCake={() => void controllerRef.current?.unlockCake()}
               onCutCake={() => void controllerRef.current?.cutCake()}
@@ -664,6 +835,9 @@ export function App() {
               onFeed={() => void controllerRef.current?.feedNearest()}
               onSmear={() => void controllerRef.current?.smearBirthdayBoy()}
               onSendEmote={handleSendEmote}
+              onCancelDance={handleCancelDance}
+              onToggleSeat={handleToggleSeat}
+              activeDance={activeDance}
               joinableDance={joinableDance}
             />
           )}

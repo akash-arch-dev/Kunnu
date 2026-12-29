@@ -22,6 +22,7 @@ import {
   joinRoomPayloadSchema,
   playerInputSchema,
   reconnectRoomPayloadSchema,
+  seatTogglePayloadSchema,
   tvControlPayloadSchema,
   type ClientToServerEvents,
   type RoomActionResult,
@@ -138,6 +139,12 @@ export function attachGameSocketServer(
     onCakeBallHit: (roomCode, event) => {
       io.to(roomCode).emit('cake:ball_hit', event);
     },
+    onCakeSplat: (roomCode, splat) => {
+      io.to(roomCode).emit('cake:splat', splat);
+    },
+    onSeatUpdated: (roomCode, event) => {
+      io.to(roomCode).emit('seat:updated', event);
+    },
     onGiftReceived: (roomCode, gift) => {
       // Strictly never contains unopened message text.
       io.to(roomCode).emit('gift:received', gift);
@@ -147,6 +154,9 @@ export function attachGameSocketServer(
     },
     onEmote: (roomCode, event) => {
       io.to(roomCode).emit('emote:broadcast', event);
+    },
+    onEmoteCancelled: (roomCode, event) => {
+      io.to(roomCode).emit('emote:cancelled', event);
     },
     onFinale: (roomCode, event) => {
       io.to(roomCode).emit('party:finale', event);
@@ -500,6 +510,24 @@ export function attachGameSocketServer(
         callback,
         roomManager.sendEmote(socket.id, parsed.data.emote, parsed.data.eventId, parsed.data.groupId),
       );
+    });
+
+    socket.on('emote:cancel', (callback) => {
+      if (!checkActionRate(callback)) return;
+      safeAck(callback, roomManager.cancelEmote(socket.id));
+    });
+
+    socket.on('seat:toggle', (rawPayload, callback) => {
+      if (!checkActionRate(callback)) return;
+      const parsed = seatTogglePayloadSchema.safeParse(rawPayload ?? {});
+      if (!parsed.success) {
+        safeAck(callback, {
+          ok: false,
+          error: { code: 'INVALID_PAYLOAD', message: 'Invalid seat request.' },
+        });
+        return;
+      }
+      safeAck(callback, roomManager.toggleSeat(socket.id, parsed.data.seatId));
     });
 
     socket.on('client:ping', (rawPayload) => {

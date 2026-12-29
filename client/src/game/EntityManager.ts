@@ -5,6 +5,7 @@ import {
   EFFECT_CAKE_STUNNED,
   PLAYER_COLLIDER_RADIUS,
   getHeldSliceId,
+  hasFreshCake,
   hasGoldenKey,
   resolvePlayerCollisions,
   type AnimationState,
@@ -34,10 +35,13 @@ export interface RenderableEntity {
   isLocal: boolean;
   hasKey: boolean;
   hasSlice: boolean;
+  hasFreshCake: boolean;
   isCakeHit: boolean;
   isCakeSmeared: boolean;
   isCakeFed: boolean;
   isStunned: boolean;
+  isSitting: boolean;
+  seatId: string | null;
 }
 
 interface SnapshotSample {
@@ -64,6 +68,8 @@ interface ManagedEntity {
   isLocal: boolean;
   renderOffset: Vec2;
   history: SnapshotSample[];
+  seatId: string | null;
+  isSitting: boolean;
 }
 
 const INTERPOLATION_DELAY_MS = 95;
@@ -128,6 +134,8 @@ export class EntityManager {
           isLocal,
           renderOffset: { x: 0, y: 0 },
           history: [],
+          seatId: snap.seatId ?? null,
+          isSitting: Boolean(snap.isSitting ?? snap.seatId),
         };
         this.entities.set(snap.id, entity);
       }
@@ -138,6 +146,8 @@ export class EntityManager {
       entity.connectionStatus = snap.connectionStatus;
       entity.inventory = snap.inventory;
       entity.statusEffects = snap.statusEffects;
+      entity.seatId = snap.seatId ?? null;
+      entity.isSitting = Boolean(snap.isSitting ?? snap.seatId);
       entity.isLocal = isLocal;
 
       if (isLocal) {
@@ -169,8 +179,9 @@ export class EntityManager {
     let reconciledFacing = snap.facing;
 
     const serverStunned = snap.statusEffects.some((e) => e.effectType === EFFECT_CAKE_STUNNED);
+    const serverSitting = Boolean(snap.isSitting ?? snap.seatId);
 
-    if (!this.roomPaused && snap.connectionStatus === 'connected' && !serverStunned) {
+    if (!this.roomPaused && snap.connectionStatus === 'connected' && !serverStunned && !serverSitting) {
       for (let i = 0; i < this.pendingInputs.length; i++) {
         const input = this.pendingInputs[i];
         const step = this.collisionSystem.step(
@@ -183,7 +194,7 @@ export class EntityManager {
         reconciledPos = step.position;
         reconciledFacing = step.facing;
       }
-    } else {
+    } else if (serverStunned || this.roomPaused || snap.connectionStatus !== 'connected') {
       this.pendingInputs.length = 0;
     }
 
@@ -271,6 +282,16 @@ export class EntityManager {
       timestamp: Date.now(),
     };
 
+    if (entity.isSitting && isMoving) {
+      // Let the server cleanly stand us up at exitPosition on movement input
+      // instead of sliding through the chair/table collider locally.
+      this.pendingInputs.push(input);
+      if (this.pendingInputs.length > MAX_PENDING_INPUTS) {
+        this.pendingInputs.shift();
+      }
+      return input;
+    }
+
     const result = this.collisionSystem.step(
       entity.position,
       entity.facing,
@@ -285,7 +306,7 @@ export class EntityManager {
     entity.animationState = result.isMoving ? 'walk' : 'idle';
 
     const bodies = Array.from(this.entities.values()).filter(
-      (item) => item.connectionStatus === 'connected',
+      (item) => item.connectionStatus === 'connected' && !item.isSitting,
     );
     if (bodies.length > 1) {
       resolvePlayerCollisions(bodies, PLAYER_COLLIDER_RADIUS);
@@ -384,10 +405,13 @@ export class EntityManager {
         isLocal: entity.isLocal,
         hasKey: hasGoldenKey(entity.inventory),
         hasSlice: getHeldSliceId(entity.inventory) !== null,
+        hasFreshCake: hasFreshCake(entity.inventory),
         isCakeHit: entity.statusEffects.some((e) => e.effectType === EFFECT_CAKE_HIT),
         isCakeSmeared: entity.statusEffects.some((e) => e.effectType === EFFECT_CAKE_SMEARED),
         isCakeFed: entity.statusEffects.some((e) => e.effectType === EFFECT_CAKE_FED),
         isStunned: entity.statusEffects.some((e) => e.effectType === EFFECT_CAKE_STUNNED),
+        isSitting: entity.isSitting,
+        seatId: entity.seatId,
       });
     }
     return list;

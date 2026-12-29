@@ -8,8 +8,12 @@ import {
   CAKE_HIT_DURATION_MS,
   CAKE_KNOCKBACK_MAX_VELOCITY,
   CAKE_KNOCKBACK_STRENGTH,
+  CAKE_SMEAR_DURATION_MS,
+  CAKE_SPLAT_DURATION_MS,
+  CAKE_SPLAT_MAX_ACTIVE,
   CAKE_STUN_DURATION_MS,
   EFFECT_CAKE_HIT,
+  EFFECT_CAKE_SMEARED,
   EFFECT_CAKE_STUNNED,
   PLAYABLE_BOUNDS,
   PLAYER_COLLIDER_RADIUS,
@@ -18,6 +22,8 @@ import {
   type BalloonPublic,
   type CakeBallHitEvent,
   type CakeBallSnapshot,
+  type CakeFloorSplat,
+  type CakeProjectileKind,
   type FacingDirection,
   type Player,
   type Vec2,
@@ -30,6 +36,7 @@ interface ActiveCakeBall {
   position: Vec2;
   velocity: Vec2;
   radius: number;
+  kind: CakeProjectileKind;
   createdAt: number;
   expiresAt: number;
 }
@@ -45,6 +52,8 @@ export interface ProjectileStepResult {
   changed: boolean;
   hits: CakeBallHitEvent[];
   balloonHits: ProjectileBalloonHit[];
+  newSplats: CakeFloorSplat[];
+  splatsChanged: boolean;
 }
 
 function facingToDir(facing: FacingDirection): Vec2 {
@@ -75,12 +84,14 @@ function circleHitsRect(pos: Vec2, radius: number, x: number, y: number, w: numb
  */
 export class ProjectileSystem {
   private readonly active: ActiveCakeBall[] = [];
+  private readonly splats: CakeFloorSplat[] = [];
 
   spawn(
     owner: Player,
     now: number,
     aimX?: number,
     aimY?: number,
+    kind: CakeProjectileKind = 'cake_ball',
   ): CakeBallSnapshot {
     if (this.active.length >= CAKE_BALL_MAX_ACTIVE) {
       this.active.shift();
@@ -99,25 +110,70 @@ export class ProjectileSystem {
       }
     }
 
+    const radius =
+      kind === 'whole_cake' ? 13 : kind === 'cake_slice' ? 10 : CAKE_BALL_RADIUS;
+    const speed =
+      kind === 'whole_cake' ? CAKE_BALL_SPEED * 0.85 : CAKE_BALL_SPEED;
+
     const ball: ActiveCakeBall = {
       id: crypto.randomUUID(),
       ownerId: owner.id,
       ownerName: owner.name,
       position: {
-        x: owner.position.x + dir.x * (PLAYER_COLLIDER_RADIUS + CAKE_BALL_RADIUS + 4),
-        y: owner.position.y - 6 + dir.y * (PLAYER_COLLIDER_RADIUS + CAKE_BALL_RADIUS + 2),
+        x: owner.position.x + dir.x * (PLAYER_COLLIDER_RADIUS + radius + 4),
+        y: owner.position.y - 6 + dir.y * (PLAYER_COLLIDER_RADIUS + radius + 2),
       },
       velocity: {
-        x: dir.x * CAKE_BALL_SPEED,
-        y: dir.y * CAKE_BALL_SPEED,
+        x: dir.x * speed,
+        y: dir.y * speed,
       },
-      radius: CAKE_BALL_RADIUS,
+      radius,
+      kind,
       createdAt: now,
       expiresAt: now + CAKE_BALL_LIFETIME_MS,
     };
 
     this.active.push(ball);
     return this.toSnapshot(ball, now);
+  }
+
+  private addFloorSplat(position: Vec2, kind: CakeProjectileKind, now: number): CakeFloorSplat {
+    const splat: CakeFloorSplat = {
+      id: crypto.randomUUID(),
+      position: {
+        x: Math.round(clamp(position.x, PLAYABLE_BOUNDS.minX + 12, PLAYABLE_BOUNDS.maxX - 12)),
+        y: Math.round(clamp(position.y, PLAYABLE_BOUNDS.minY + 12, PLAYABLE_BOUNDS.maxY - 12)),
+      },
+      kind,
+      createdAt: now,
+      expiresAt: now + CAKE_SPLAT_DURATION_MS,
+      rotation: Math.round(((now % 360) * Math.PI) / 180 * 100) / 100,
+    };
+    if (this.splats.length >= CAKE_SPLAT_MAX_ACTIVE) {
+      this.splats.shift();
+    }
+    this.splats.push(splat);
+    return splat;
+  }
+
+  getFloorSplats(now: number = Date.now()): CakeFloorSplat[] {
+    return this.splats
+      .filter((s) => s.expiresAt > now)
+      .map((s) => ({ ...s, position: { ...s.position } }));
+  }
+
+  pruneExpiredSplats(now: number): boolean {
+    const before = this.splats.length;
+    for (let i = this.splats.length - 1; i >= 0; i--) {
+      if (this.splats[i].expiresAt <= now) {
+        this.splats.splice(i, 1);
+      }
+    }
+    return this.splats.length !== before;
+  }
+
+  hasSplats(): boolean {
+    return this.splats.length > 0;
   }
 
   private toSnapshot(ball: ActiveCakeBall, now: number = ball.createdAt): CakeBallSnapshot {
@@ -133,6 +189,7 @@ export class ProjectileSystem {
         y: Math.round(ball.velocity.y * 100) / 100,
       },
       radius: ball.radius,
+      kind: ball.kind,
       ageMs: Math.max(0, Math.round(now - ball.createdAt)),
       lifetimeMs: CAKE_BALL_LIFETIME_MS,
     };
@@ -153,12 +210,20 @@ export class ProjectileSystem {
     now: number,
     balloons: readonly BalloonPublic[] = [],
   ): ProjectileStepResult {
+    const splatsChangedFromPrune = this.pruneExpiredSplats(now);
     if (this.active.length === 0) {
-      return { changed: false, hits: [], balloonHits: [] };
+      return {
+        changed: splatsChangedFromPrune,
+        hits: [],
+        balloonHits: [],
+        newSplats: [],
+        splatsChanged: splatsChangedFromPrune,
+      };
     }
 
     const hits: CakeBallHitEvent[] = [];
     const balloonHits: ProjectileBalloonHit[] = [];
+    const newSplats: CakeFloorSplat[] = [];
     const hitBalloonIds = new Set<string>();
     const safeDt = clamp(dtSeconds, 0, 0.1);
     const balloonHitDistSq =
@@ -168,6 +233,9 @@ export class ProjectileSystem {
     for (let i = this.active.length - 1; i >= 0; i--) {
       const ball = this.active[i];
       if (now >= ball.expiresAt) {
+        if (ball.kind === 'whole_cake' || ball.kind === 'cake_slice') {
+          newSplats.push(this.addFloorSplat(ball.position, ball.kind, now));
+        }
         this.active.splice(i, 1);
         continue;
       }
@@ -182,6 +250,9 @@ export class ProjectileSystem {
         ball.position.y - ball.radius <= PLAYABLE_BOUNDS.minY ||
         ball.position.y + ball.radius >= PLAYABLE_BOUNDS.maxY
       ) {
+        if (ball.kind === 'whole_cake' || ball.kind === 'cake_slice') {
+          newSplats.push(this.addFloorSplat(ball.position, ball.kind, now));
+        }
         this.active.splice(i, 1);
         continue;
       }
@@ -196,6 +267,9 @@ export class ProjectileSystem {
         }
       }
       if (hitFurniture) {
+        if (ball.kind === 'whole_cake' || ball.kind === 'cake_slice') {
+          newSplats.push(this.addFloorSplat(ball.position, ball.kind, now));
+        }
         this.active.splice(i, 1);
         continue;
       }
@@ -264,9 +338,13 @@ export class ProjectileSystem {
         // Exact 200ms movement stun (never stacks longer than now + CAKE_STUN_DURATION_MS)
         hitPlayer.stunnedUntil = Math.max(hitPlayer.stunnedUntil ?? 0, now + CAKE_STUN_DURATION_MS);
 
-        // Apply both frosting visual effect and short stun marker effect
+        // Apply frosting visual effect, short stun marker, and extra frosting smear for real cake/slice throws.
+        const isBigCake = ball.kind === 'whole_cake' || ball.kind === 'cake_slice';
         const remaining = hitPlayer.statusEffects.filter(
-          (e) => e.effectType !== EFFECT_CAKE_HIT && e.effectType !== EFFECT_CAKE_STUNNED,
+          (e) =>
+            e.effectType !== EFFECT_CAKE_HIT &&
+            e.effectType !== EFFECT_CAKE_STUNNED &&
+            (!isBigCake || e.effectType !== EFFECT_CAKE_SMEARED),
         );
         remaining.push(
           {
@@ -274,16 +352,26 @@ export class ProjectileSystem {
             effectType: EFFECT_CAKE_HIT,
             startedAt: now,
             durationMs: CAKE_HIT_DURATION_MS,
-            metadata: { fromPlayerId: ball.ownerId },
+            metadata: { fromPlayerId: ball.ownerId, kind: ball.kind },
           },
           {
             id: crypto.randomUUID(),
             effectType: EFFECT_CAKE_STUNNED,
             startedAt: now,
             durationMs: CAKE_STUN_DURATION_MS,
-            metadata: { fromPlayerId: ball.ownerId },
+            metadata: { fromPlayerId: ball.ownerId, kind: ball.kind },
           },
         );
+        if (isBigCake) {
+          remaining.push({
+            id: crypto.randomUUID(),
+            effectType: EFFECT_CAKE_SMEARED,
+            startedAt: now,
+            durationMs: ball.kind === 'whole_cake' ? CAKE_SMEAR_DURATION_MS : CAKE_HIT_DURATION_MS,
+            metadata: { fromPlayerId: ball.ownerId, kind: ball.kind },
+          });
+          newSplats.push(this.addFloorSplat(ball.position, ball.kind, now));
+        }
         hitPlayer.statusEffects = remaining;
 
         hits.push({
@@ -294,6 +382,7 @@ export class ProjectileSystem {
           targetId: hitPlayer.id,
           targetName: hitPlayer.name,
           position: { x: Math.round(ball.position.x), y: Math.round(ball.position.y) },
+          kind: ball.kind,
           durationMs: CAKE_HIT_DURATION_MS,
           stunDurationMs: CAKE_STUN_DURATION_MS,
           knockbackVelocity: {
@@ -306,10 +395,17 @@ export class ProjectileSystem {
       }
     }
 
-    return { changed: true, hits, balloonHits };
+    return {
+      changed: true,
+      hits,
+      balloonHits,
+      newSplats,
+      splatsChanged: splatsChangedFromPrune || newSplats.length > 0,
+    };
   }
 
   clear(): void {
     this.active.length = 0;
+    this.splats.length = 0;
   }
 }

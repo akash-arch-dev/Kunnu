@@ -6,6 +6,7 @@ import {
   type CakeBallSnapshot,
   type CakeCutEvent,
   type CakeFedEvent,
+  type CakeFloorSplat,
   type CakeSlicePickedEvent,
   type CakeSmearedEvent,
   type CakeStateSnapshot,
@@ -15,6 +16,7 @@ import {
   type DjAction,
   type DjState,
   type EmoteBroadcastEvent,
+  type FacingDirection,
   type GameEvent,
   type GiftOpenedEvent,
   type GiftSummary,
@@ -31,6 +33,7 @@ import {
   type SessionJoinedData,
   type TvAction,
   type TvState,
+  type Vec2,
 } from '@shared/index.ts';
 import { io, type Socket } from 'socket.io-client';
 
@@ -67,9 +70,18 @@ export interface NetworkClientListeners {
   onCakeFed?: (event: CakeFedEvent) => void;
   onCakeSmeared?: (event: CakeSmearedEvent) => void;
   onCakeBallHit?: (event: CakeBallHitEvent) => void;
+  onCakeSplat?: (splat: CakeFloorSplat) => void;
+  onSeatUpdated?: (event: {
+    roomCode: string;
+    playerId: string;
+    seatId: string | null;
+    position: Vec2;
+    facing: FacingDirection;
+  }) => void;
   onGiftReceived?: (gift: GiftSummary) => void;
   onGiftOpened?: (event: GiftOpenedEvent) => void;
   onEmote?: (event: EmoteBroadcastEvent) => void;
+  onEmoteCancelled?: (event: { roomCode: string; playerId: string; timestamp: number }) => void;
   onFinale?: (event: PartyFinaleEvent) => void;
 }
 
@@ -183,9 +195,12 @@ export class NetworkClient {
     this.socket.on('cake:fed', (event) => this.listeners.onCakeFed?.(event));
     this.socket.on('cake:smeared', (event) => this.listeners.onCakeSmeared?.(event));
     this.socket.on('cake:ball_hit', (event) => this.listeners.onCakeBallHit?.(event));
+    this.socket.on('cake:splat', (splat) => this.listeners.onCakeSplat?.(splat));
+    this.socket.on('seat:updated', (event) => this.listeners.onSeatUpdated?.(event));
     this.socket.on('gift:received', (gift) => this.listeners.onGiftReceived?.(gift));
     this.socket.on('gift:opened', (event) => this.listeners.onGiftOpened?.(event));
     this.socket.on('emote:broadcast', (event) => this.listeners.onEmote?.(event));
+    this.socket.on('emote:cancelled', (event) => this.listeners.onEmoteCancelled?.(event));
     this.socket.on('party:finale', (event) => this.listeners.onFinale?.(event));
 
     this.socket.on('server:pong', (payload) => {
@@ -398,6 +413,16 @@ export class NetworkClient {
     return this.emitAction((socket, cb) =>
       socket.emit('emote:send', { emote, groupId, eventId: makeEventId('emt') }, cb),
     );
+  }
+
+  cancelEmote(): Promise<RoomActionResult<{ cancelled: boolean }>> {
+    return this.emitAction((socket, cb) => socket.emit('emote:cancel', cb));
+  }
+
+  toggleSeat(
+    seatId?: string,
+  ): Promise<RoomActionResult<{ seatId: string | null; position: Vec2; facing: FacingDirection }>> {
+    return this.emitAction((socket, cb) => socket.emit('seat:toggle', { seatId }, cb));
   }
 
   private emitAction<T>(

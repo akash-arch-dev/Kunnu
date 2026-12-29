@@ -270,4 +270,39 @@ export class CakeSystem {
   allSlicesClaimedOrConsumed(): boolean {
     return this.isCut && this.slices.length === CAKE_SLICE_COUNT && this.slices.every((s) => s.status !== 'available');
   }
+
+  /**
+   * Consumes the actor's currently held cake slice when thrown as a projectile.
+   * Marks it consumed so it cannot be duplicated or picked back up.
+   */
+  consumeHeldSliceForThrow(
+    actor: Player,
+  ): { slice: CakeSlice; snapshot: CakeStateSnapshot } | null {
+    const slice = this.slices.find((s) => s.status === 'held' && s.holderId === actor.id);
+    if (!slice) {
+      return null;
+    }
+    slice.status = 'consumed';
+    slice.holderId = null;
+    slice.consumedById = null;
+    slice.interactionKind = null;
+    removeInventoryItemByType(actor, ITEM_TYPE_CAKE_SLICE);
+    return {
+      slice: cloneSlice(slice),
+      snapshot: this.getSnapshot(),
+    };
+  }
+
+  /**
+   * Places a fresh cake from the fridge onto the table, resetting slices and
+   * keeping it unlocked and uncut so everyone can blow candles and cut again.
+   */
+  renewCake(now: number): CakeStateSnapshot {
+    this.lockState = 'unlocked';
+    this.isCut = false;
+    this.unlockedAt = now;
+    this.cutAt = null;
+    this.slices = [];
+    return this.getSnapshot();
+  }
 }

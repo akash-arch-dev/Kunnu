@@ -13,6 +13,7 @@ import {
   type AmbianceState,
   type BalloonPublic,
   type CakeBallSnapshot,
+  type CakeFloorSplat,
   type CakeStateSnapshot,
   type DjState,
   type GiftSummary,
@@ -65,6 +66,7 @@ export interface DynamicWorldRenderState {
   cake: CakeStateSnapshot | null;
   gifts: readonly GiftSummary[];
   projectiles: readonly CakeBallSnapshot[];
+  floorSplats?: readonly CakeFloorSplat[];
   highlightedBalloonId: string | null;
   emotes: readonly ActiveEmoteBubble[];
   prompt: WorldPromptOverlay | null;
@@ -416,6 +418,8 @@ export class Renderer {
     const mantleCandlesLit = ambiance ? ambiance.mantleCandlesLit : true;
     const banquetCandlesLit = ambiance ? ambiance.banquetCandlesLit : true;
     const cakeCandlesLit = ambiance ? ambiance.cakeCandlesLit : true;
+    const fridgeIsOpen = Boolean(ambiance?.fridgeIsOpen);
+    const chillIntensity = options?.previewMode ? 0 : (ambiance?.chillIntensity ?? 0);
 
     const targetDark = lightingMode === 'normal' ? 0 : 1;
     const targetParty = lightingMode === 'party' ? 1 : 0;
@@ -459,6 +463,16 @@ export class Renderer {
       windowsClosed,
       fireplaceLit,
     );
+
+    // Layer 2b: Floor frosting / smashed cake / slice splats beneath players & furniture fronts
+    if (dynamic?.floorSplats && dynamic.floorSplats.length > 0) {
+      const splatNow = Date.now();
+      for (const splat of dynamic.floorSplats) {
+        if (splat.expiresAt > splatNow) {
+          this.drawCakeFloorSplat(ctx, splat, splatNow);
+        }
+      }
+    }
 
     // Layer 3: Y-sorted furniture props, floating balloons, cake, gifts & players
     const drawQueue: DrawableItem[] = [];
@@ -531,6 +545,16 @@ export class Renderer {
               elapsedMs,
               dynamic?.tv ?? null,
             );
+          } else if (prop.kind === 'cake_fridge') {
+            this.drawFridgeOverlay(
+              targetCtx,
+              prop.rect.x,
+              prop.rect.y,
+              prop.rect.width,
+              prop.rect.height,
+              elapsedMs,
+              fridgeIsOpen,
+            );
           }
         },
       });
@@ -570,6 +594,7 @@ export class Renderer {
             throwUntil > now,
             flashUntil > now,
             postLightmapOverlays,
+            chillIntensity,
           ),
       });
     }
@@ -611,6 +636,7 @@ export class Renderer {
         mantleCandlesLit,
         banquetCandlesLit,
         cakeCandlesLit,
+        fridgeIsOpen,
       );
       this.drawNaturalEmissiveGlows(
         ctx,
@@ -622,10 +648,14 @@ export class Renderer {
         mantleCandlesLit,
         banquetCandlesLit,
         cakeCandlesLit,
+        fridgeIsOpen,
       );
     }
     if (this.partyLightsAlpha > 0.01) {
       this.drawPartySpotlights(ctx, elapsedMs, dynamic?.dj ?? null, this.partyLightsAlpha);
+    }
+    if (chillIntensity > 0.01 || fridgeIsOpen) {
+      this.drawFridgeChillAtmosphere(ctx, elapsedMs, fridgeIsOpen, chillIntensity);
     }
 
     // Layer 5: Drifting dust motes, bunting & fairy/party lights
@@ -923,6 +953,7 @@ export class Renderer {
     mantleCandlesLit: boolean,
     banquetCandlesLit: boolean,
     cakeCandlesLit: boolean,
+    fridgeIsOpen: boolean,
   ): void {
     const lm = this.lightmapCanvas;
     const lctx = this.lightmapCtx;
@@ -1034,6 +1065,17 @@ export class Renderer {
       }
     }
 
+    // 5b. Open cake fridge cool interior light spill
+    if (fridgeIsOpen) {
+      const fridge = this.world.definition.furniture.find((item) => item.kind === 'cake_fridge');
+      if (fridge) {
+        const fx = fridge.rect.x + fridge.rect.width * 0.5;
+        const fy = fridge.rect.y + fridge.rect.height - 6;
+        punchRadial(fx, fy - 12, 165, 0.92);
+        punchRadial(fx, fy + 38, 128, 0.68);
+      }
+    }
+
     // 6. DJ booth console LEDs (dims way down in complete darkness)
     const djAuraStrength =
       partyAlpha > 0.1 ? 0.85 : (1 - completeDarkBlend) * 0.36 + completeDarkBlend * 0.12;
@@ -1080,6 +1122,7 @@ export class Renderer {
     mantleCandlesLit: boolean,
     banquetCandlesLit: boolean,
     cakeCandlesLit: boolean,
+    fridgeIsOpen: boolean,
   ): void {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -1180,6 +1223,128 @@ export class Renderer {
       }
     }
 
+    // 5. Open cake fridge cool blue-white interior light beam
+    if (fridgeIsOpen) {
+      const fridge = this.world.definition.furniture.find((item) => item.kind === 'cake_fridge');
+      if (fridge) {
+        const fx = fridge.rect.x + fridge.rect.width * 0.5;
+        const fy = fridge.rect.y + fridge.rect.height - 10;
+        const fGrad = ctx.createRadialGradient(fx, fy, 6, fx, fy + 18, 145);
+        fGrad.addColorStop(0, `rgba(210, 240, 255, ${0.42 * alpha})`);
+        fGrad.addColorStop(0.5, `rgba(145, 205, 255, ${0.18 * alpha})`);
+        fGrad.addColorStop(1, 'rgba(110, 170, 240, 0)');
+        ctx.fillStyle = fGrad;
+        ctx.beginPath();
+        ctx.arc(fx, fy + 18, 145, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawFridgeOverlay(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    elapsedMs: number,
+    isOpen: boolean,
+  ): void {
+    ctx.save();
+    if (!isOpen) {
+      // Closed state: miniature "CAKES" badge + gentle blinking mint-blue indicator LED
+      ctx.fillStyle = '#2d4440';
+      ctx.fillRect(x + 14, y + 18, 40, 11);
+      ctx.fillStyle = '#e7f7f3';
+      ctx.font = '700 8px "Silkscreen", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('CAKES', x + 34, y + 24);
+
+      const ledPulse = 0.6 + 0.4 * Math.sin(elapsedMs * 0.004);
+      ctx.fillStyle = `rgba(130, 232, 255, ${ledPulse.toFixed(2)})`;
+      ctx.fillRect(x + 12, y + 42, 4, 4);
+      ctx.restore();
+      return;
+    }
+
+    // Open state: cool white/blue glowing interior packed with infinite frosted birthday cakes
+    const innerX = x + 6;
+    const innerY = y + 12;
+    const innerW = width - 16;
+    const innerH = height - 22;
+
+    // Floor light spill right in front of the open door
+    const spill = ctx.createRadialGradient(
+      x + width * 0.5,
+      y + height,
+      4,
+      x + width * 0.5,
+      y + height + 24,
+      82,
+    );
+    spill.addColorStop(0, 'rgba(215, 244, 255, 0.34)');
+    spill.addColorStop(1, 'rgba(145, 210, 255, 0)');
+    ctx.fillStyle = spill;
+    ctx.beginPath();
+    ctx.arc(x + width * 0.5, y + height + 24, 82, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Glowing icy interior cavity
+    const bg = ctx.createLinearGradient(0, innerY, 0, innerY + innerH);
+    bg.addColorStop(0, '#eefaff');
+    bg.addColorStop(0.55, '#c7ecfb');
+    bg.addColorStop(1, '#9ad1ea');
+    ctx.fillStyle = bg;
+    ctx.fillRect(innerX, innerY, innerW, innerH);
+
+    // Three glass shelves with stacked infinite mini birthday cakes
+    const shelfOffsets = [18, 35, 51];
+    const frostingColors = ['#ff9ebb', '#ffe082', '#a8e6cf', '#ff85a2', '#f7b267', '#b8e1ff'];
+    shelfOffsets.forEach((offY, shelfIdx) => {
+      const sy = innerY + offY;
+      // Glass shelf rail
+      ctx.fillStyle = '#5da2c2';
+      ctx.fillRect(innerX + 2, sy, innerW - 4, 2);
+      // Row of cute mini cakes on each shelf
+      for (let i = 0; i < 3; i++) {
+        const cx = innerX + 6 + i * 18;
+        const cy = sy - 11;
+        const frost = frostingColors[(shelfIdx * 3 + i) % frostingColors.length];
+        // Cake plate
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(cx - 1, cy + 9, 14, 2);
+        // Sponge base
+        ctx.fillStyle = '#f3d2a8';
+        ctx.fillRect(cx, cy + 4, 12, 5);
+        // Frosting top + cherry/candle dot
+        ctx.fillStyle = frost;
+        ctx.fillRect(cx, cy + 1, 12, 4);
+        ctx.fillStyle = '#ff4d6d';
+        ctx.fillRect(cx + 5, cy - 1, 2, 2);
+      }
+    });
+
+    // Subtle frosty mist shimmer at the top light strip
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.fillRect(innerX + 8, innerY + 1, innerW - 16, 3);
+
+    // Swung-open retro cream-mint door angled to the right
+    const doorX = x + width - 10;
+    const doorY = y + 10;
+    ctx.fillStyle = '#3e5c57';
+    ctx.fillRect(doorX, doorY, 16, height - 16);
+    ctx.fillStyle = '#b9ddd4';
+    ctx.fillRect(doorX + 2, doorY + 2, 12, height - 20);
+    // Inside door shelf trays
+    ctx.fillStyle = '#e7f7fb';
+    ctx.fillRect(doorX + 3, doorY + 14, 8, 6);
+    ctx.fillRect(doorX + 3, doorY + 34, 8, 6);
+    // Chrome handle lip peeking out
+    ctx.fillStyle = '#eaf5f8';
+    ctx.fillRect(doorX + 13, doorY + 22, 3, 14);
     ctx.restore();
   }
 
@@ -1681,27 +1846,167 @@ export class Renderer {
     ctx.ellipse(Math.round(x), Math.round(y + 10), Math.max(4, 7 - arcZ * 0.1), 3, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Rotating frosting cake ball
+    // Rotating frosting cake ball, triangular cake slice, or whole frosted cake
     ctx.save();
     ctx.translate(Math.round(x), Math.round(drawY));
     ctx.rotate(spinAngle);
 
-    ctx.fillStyle = '#5c3322';
-    ctx.beginPath();
-    ctx.arc(0, 0, ball.radius + 1, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#fff4e0';
-    ctx.beginPath();
-    ctx.arc(0, 0, ball.radius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#f28aa3';
-    ctx.beginPath();
-    ctx.arc(-1, -2, ball.radius * 0.65, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#d93d4a';
-    ctx.fillRect(-1, -ball.radius + 1, 3, 3);
-    ctx.fillStyle = '#ffe073';
-    ctx.fillRect(2, 1, 2, 2);
+    if (ball.kind === 'whole_cake') {
+      // Whole flying birthday cake with pink frosting drips & mini candle
+      ctx.fillStyle = '#5c3322';
+      ctx.fillRect(-13, -10, 26, 18);
+      ctx.fillStyle = '#f7e4cf';
+      ctx.fillRect(-11, -3, 22, 9);
+      ctx.fillStyle = '#ff99b8';
+      ctx.fillRect(-11, -8, 22, 6);
+      ctx.fillStyle = '#fff5fa';
+      ctx.fillRect(-9, -3, 4, 3);
+      ctx.fillRect(-1, -3, 4, 3);
+      ctx.fillRect(6, -3, 4, 3);
+      ctx.fillStyle = '#fff2c2';
+      ctx.fillRect(-1, -13, 3, 5);
+      ctx.fillStyle = '#ffb84d';
+      ctx.fillRect(-1, -16, 3, 3);
+    } else if (ball.kind === 'cake_slice') {
+      // Tumbling triangular frosting cake slice
+      ctx.fillStyle = '#5c3322';
+      ctx.beginPath();
+      ctx.moveTo(-10, 6);
+      ctx.lineTo(10, 6);
+      ctx.lineTo(6, -7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#f7e4cf';
+      ctx.beginPath();
+      ctx.moveTo(-8, 4);
+      ctx.lineTo(8, 4);
+      ctx.lineTo(5, -5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#f28aa3';
+      ctx.beginPath();
+      ctx.moveTo(-3, -2);
+      ctx.lineTo(8, 4);
+      ctx.lineTo(5, -5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#d93d4a';
+      ctx.fillRect(2, -7, 3, 3);
+    } else {
+      ctx.fillStyle = '#5c3322';
+      ctx.beginPath();
+      ctx.arc(0, 0, ball.radius + 1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff4e0';
+      ctx.beginPath();
+      ctx.arc(0, 0, ball.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f28aa3';
+      ctx.beginPath();
+      ctx.arc(-1, -2, ball.radius * 0.65, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#d93d4a';
+      ctx.fillRect(-1, -ball.radius + 1, 3, 3);
+      ctx.fillStyle = '#ffe073';
+      ctx.fillRect(2, 1, 2, 2);
+    }
+    ctx.restore();
+  }
+
+  private drawCakeFloorSplat(
+    ctx: CanvasRenderingContext2D,
+    splat: CakeFloorSplat,
+    now: number,
+  ): void {
+    const remaining = Math.max(0, splat.expiresAt - now);
+    const alpha = Math.min(1, remaining / 4000);
+    const isWhole = splat.kind === 'whole_cake';
+
+    ctx.save();
+    ctx.globalAlpha = 0.92 * alpha;
+    ctx.translate(Math.round(splat.position.x), Math.round(splat.position.y));
+    ctx.rotate(splat.rotation);
+
+    if (isWhole) {
+      // Big messy smashed birthday cake puddle
+      ctx.fillStyle = 'rgba(255, 244, 224, 0.95)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 22, 14, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(242, 138, 163, 0.9)';
+      ctx.beginPath();
+      ctx.ellipse(-4, -2, 14, 9, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f7d9b5';
+      ctx.fillRect(-6, -4, 12, 7);
+      ctx.fillStyle = '#d93d4a';
+      ctx.fillRect(7, -6, 4, 4);
+      ctx.fillStyle = '#ffe073';
+      ctx.fillRect(-14, 4, 3, 3);
+      ctx.fillRect(10, 5, 3, 3);
+      ctx.fillStyle = '#4ea89b';
+      ctx.fillRect(-2, -9, 3, 3);
+    } else {
+      // Cute cake slice frosting splat
+      ctx.fillStyle = 'rgba(255, 244, 224, 0.92)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 14, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(242, 138, 163, 0.88)';
+      ctx.beginPath();
+      ctx.ellipse(-2, -1, 9, 5.5, -0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#d93d4a';
+      ctx.fillRect(4, -3, 3, 3);
+      ctx.fillStyle = '#ffe073';
+      ctx.fillRect(-8, 2, 2, 2);
+    }
+    ctx.restore();
+  }
+
+  private drawFridgeChillAtmosphere(
+    ctx: CanvasRenderingContext2D,
+    elapsedMs: number,
+    fridgeIsOpen: boolean,
+    chillIntensity: number,
+  ): void {
+    ctx.save();
+    // 1. Cold mist wafting gently outward from the open fridge door
+    if (fridgeIsOpen) {
+      const fridge = this.world.definition.furniture.find((item) => item.kind === 'cake_fridge');
+      if (fridge) {
+        const fx = fridge.rect.x + fridge.rect.width * 0.5;
+        const fy = fridge.rect.y + fridge.rect.height;
+        const mistAlpha = 0.14 + chillIntensity * 0.22;
+        for (let i = 0; i < 4; i++) {
+          const phase = ((elapsedMs * 0.00055 + i * 0.25) % 1);
+          const spreadX = Math.sin(elapsedMs * 0.001 + i * 1.9) * (16 + phase * 38);
+          const driftY = phase * 58;
+          const radius = 14 + phase * 24;
+          ctx.fillStyle = `rgba(210, 240, 255, ${(mistAlpha * (1 - phase)).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(fx + spreadX, fy + driftY, radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // 2. Subtle icy ambient tint + drifting pixel snowflakes once room is chilled
+    if (chillIntensity > 0.01) {
+      ctx.fillStyle = `rgba(140, 210, 255, ${(0.1 * chillIntensity).toFixed(3)})`;
+      ctx.fillRect(0, 0, this.world.width, this.world.height);
+
+      const flakeCount = Math.floor(14 + chillIntensity * 22);
+      ctx.fillStyle = `rgba(235, 250, 255, ${(0.35 + chillIntensity * 0.45).toFixed(3)})`;
+      for (let i = 0; i < flakeCount; i++) {
+        const seedX = (i * 197.3) % this.world.width;
+        const speedY = 0.018 + (i % 5) * 0.006;
+        const x = (seedX + Math.sin(elapsedMs * 0.0012 + i * 1.7) * 22 + this.world.width) % this.world.width;
+        const y = (elapsedMs * speedY + i * 67) % this.world.height;
+        const sz = i % 3 === 0 ? 3 : 2;
+        ctx.fillRect(Math.round(x), Math.round(y), sz, sz);
+      }
+    }
     ctx.restore();
   }
 
@@ -2037,8 +2342,14 @@ export class Renderer {
     isThrowing = false,
     isHitFlashing = false,
     postLightmapOverlays?: Array<(targetCtx: CanvasRenderingContext2D) => void>,
+    chillIntensity = 0,
   ): void {
     const stunShakeX = entity.isStunned ? Math.sin(elapsedMs * 0.08) * 3 : 0;
+    const chillShiverX =
+      chillIntensity > 0.05 && entity.connectionStatus === 'connected'
+        ? Math.sin(elapsedMs * 0.055 + entity.position.x * 0.13) * (1.4 * chillIntensity)
+        : 0;
+    const sitDropY = entity.isSitting ? 4 : 0;
     const throwLungeX = isThrowing
       ? entity.facing === 'left'
         ? -4
@@ -2250,8 +2561,8 @@ export class Renderer {
       }
     }
 
-    const baseX = Math.round(entity.position.x + stunShakeX + throwLungeX);
-    const baseY = Math.round(entity.position.y + throwLungeY);
+    const baseX = Math.round(entity.position.x + stunShakeX + chillShiverX + throwLungeX);
+    const baseY = Math.round(entity.position.y + sitDropY + throwLungeY);
     const px = Math.round(baseX + animOffsetX);
     const py = Math.round(baseY + animOffsetY);
     const isAway = entity.connectionStatus !== 'connected';
@@ -2358,6 +2669,23 @@ export class Renderer {
       ctx.fillRect(drawX + 4, drawY + 6, SPRITE_WIDTH - 8, SPRITE_HEIGHT - 12);
     }
 
+    // Subtle frosty blue chill tint & rising breath vapor puff when fridge chills the room
+    if (chillIntensity > 0.05 && !isAway) {
+      ctx.fillStyle = `rgba(170, 225, 255, ${(0.24 * chillIntensity).toFixed(3)})`;
+      ctx.fillRect(drawX + 5, drawY + 8, SPRITE_WIDTH - 10, SPRITE_HEIGHT - 14);
+      const puffPhase = ((elapsedMs * 0.0011 + entity.position.x * 0.01) % 1);
+      if (puffPhase < 0.72) {
+        const pAlpha = (1 - puffPhase / 0.72) * 0.65 * chillIntensity;
+        const puffDir = entity.facing === 'left' ? -1 : entity.facing === 'right' ? 1 : 0.4;
+        const bx = px + puffDir * (5 + puffPhase * 9);
+        const by = drawY + 18 - puffPhase * 7;
+        ctx.fillStyle = `rgba(235, 250, 255, ${pAlpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(bx, by, 2.2 + puffPhase * 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     // Frosting splatter overlay when hit by a cake ball or face-smeared
     if (entity.isCakeSmeared || entity.isCakeHit) {
       ctx.fillStyle = '#fff5e6';
@@ -2371,7 +2699,7 @@ export class Renderer {
       }
     }
 
-    // Held item mini-badge beside sprite (Golden Key or Cake Slice)
+    // Held item mini-badge beside sprite (Golden Key, Cake Slice, or Fresh Cake)
     if (entity.hasKey) {
       ctx.fillStyle = '#241813';
       ctx.fillRect(px + 11, drawY + 24, 10, 8);
@@ -2386,6 +2714,30 @@ export class Renderer {
       ctx.fillRect(px + 11, drawY + 23, 10, 6);
       ctx.fillStyle = '#e48d9e';
       ctx.fillRect(px + 11, drawY + 23, 10, 2);
+    }
+
+    if (entity.hasFreshCake) {
+      // Whole freshly-taken frosted birthday cake carried in front with a glowing mini candle
+      const cakeX = px - 9;
+      const cakeY = drawY + 22;
+      ctx.fillStyle = '#d7e0ea';
+      ctx.fillRect(cakeX - 2, cakeY + 9, 22, 4);
+      ctx.fillStyle = '#f7e4cf';
+      ctx.fillRect(cakeX, cakeY + 3, 18, 7);
+      ctx.fillStyle = '#ff99b8';
+      ctx.fillRect(cakeX, cakeY + 1, 18, 4);
+      ctx.fillStyle = '#fff5fa';
+      ctx.fillRect(cakeX + 2, cakeY + 4, 3, 2);
+      ctx.fillRect(cakeX + 8, cakeY + 4, 3, 2);
+      ctx.fillRect(cakeX + 14, cakeY + 4, 2, 2);
+      // Mini candle & gentle flickering flame
+      ctx.fillStyle = '#fff2c2';
+      ctx.fillRect(cakeX + 8, cakeY - 4, 2, 5);
+      const flameLift = Math.sin(elapsedMs * 0.018) > 0 ? 0 : 1;
+      ctx.fillStyle = '#ffb84d';
+      ctx.fillRect(cakeX + 8, cakeY - 7 + flameLift, 2, 3);
+      ctx.fillStyle = '#fff8cf';
+      ctx.fillRect(cakeX + 8, cakeY - 6 + flameLift, 2, 1);
     }
 
     ctx.restore();

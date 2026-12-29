@@ -69,6 +69,10 @@ export interface Player {
   knockbackVelocity?: Vec2;
   /** Server epoch ms timestamp until which normal movement input is stunned. */
   stunnedUntil?: number;
+  /** Currently occupied chair/sofa seat ID, if sitting. */
+  seatId?: string | null;
+  /** Convenience flag mirrored from seatId !== null. */
+  isSitting?: boolean;
 }
 
 export interface Room {
@@ -102,6 +106,8 @@ export interface PlayerSnapshot {
   statusEffects: StatusEffect[];
   connectionStatus: ConnectionStatus;
   lastProcessedInputSeq: number;
+  seatId?: string | null;
+  isSitting?: boolean;
 }
 
 // === DJ SYSTEM ===
@@ -155,7 +161,14 @@ export interface TvControlPayload {
 
 export type CandleTargetId = 'mantle' | 'banquet' | 'cake';
 
-export type AmbianceAction = 'toggle_window' | 'set_all_windows' | 'toggle_fireplace' | 'toggle_candles';
+export type AmbianceAction =
+  | 'toggle_window'
+  | 'set_all_windows'
+  | 'toggle_fireplace'
+  | 'toggle_candles'
+  | 'toggle_fridge'
+  | 'take_fridge_cake'
+  | 'place_fresh_cake';
 
 export interface AmbianceState {
   /** Per-window closed state indexed by PARTY_ROOM_WORLD.windows. */
@@ -168,6 +181,14 @@ export interface AmbianceState {
   banquetCandlesLit: boolean;
   /** Whether the birthday cake candles are lit (shown while cake is uncut). */
   cakeCandlesLit: boolean;
+  /** Whether the wall-mounted cake fridge door is currently open. */
+  fridgeIsOpen?: boolean;
+  /** Server timestamp when the fridge door was opened (null when closed). */
+  fridgeOpenedAt?: number | null;
+  /** Whether the fridge has been left open long enough (>= 20s) to chill the room. */
+  fridgeChillActive?: boolean;
+  /** Smooth 0..1 chill strength for Frosty screen/character effects. */
+  chillIntensity?: number;
   /** Monotonic state revision for ordered client sync. */
   revision: number;
   updatedBy: string | null;
@@ -311,12 +332,24 @@ export interface CakeSmearedEvent {
 
 // === CAKE-BALL PROJECTILES ===
 
+export type CakeProjectileKind = 'cake_ball' | 'cake_slice' | 'whole_cake';
+
+export interface CakeFloorSplat {
+  id: string;
+  position: Vec2;
+  kind: CakeProjectileKind;
+  createdAt: number;
+  expiresAt: number;
+  rotation: number;
+}
+
 export interface CakeBallSnapshot {
   id: string;
   ownerId: string;
   position: Vec2;
   velocity: Vec2;
   radius: number;
+  kind?: CakeProjectileKind;
   ageMs?: number;
   lifetimeMs?: number;
 }
@@ -335,6 +368,7 @@ export interface CakeBallHitEvent {
   targetId: string;
   targetName: string;
   position: Vec2;
+  kind?: CakeProjectileKind;
   durationMs: number;
   stunDurationMs: number;
   knockbackVelocity: Vec2;
@@ -414,6 +448,7 @@ export interface RoomSnapshot {
   cake: CakeStateSnapshot;
   gifts: GiftSummary[];
   projectiles: CakeBallSnapshot[];
+  floorSplats?: CakeFloorSplat[];
   finaleTriggeredAt: number | null;
 }
 
@@ -551,6 +586,12 @@ export type GameEvent =
       roomCode: string;
       reason: string;
       timestamp: number;
+    }
+  | {
+      type: 'fridge:chill';
+      roomCode: string;
+      active: boolean;
+      timestamp: number;
     };
 
 export type RoomErrorCode =
@@ -646,6 +687,15 @@ export interface ServerToClientEvents {
   'gift:received': (gift: GiftSummary) => void;
   'gift:opened': (event: GiftOpenedEvent) => void;
   'emote:broadcast': (event: EmoteBroadcastEvent) => void;
+  'emote:cancelled': (event: { roomCode: string; playerId: string; timestamp: number }) => void;
+  'cake:splat': (splat: CakeFloorSplat) => void;
+  'seat:updated': (event: {
+    roomCode: string;
+    playerId: string;
+    seatId: string | null;
+    position: Vec2;
+    facing: FacingDirection;
+  }) => void;
   'party:finale': (event: PartyFinaleEvent) => void;
 }
 
@@ -720,5 +770,12 @@ export interface ClientToServerEvents {
   'emote:send': (
     payload: EmoteSendPayload,
     callback?: (result: RoomActionResult<EmoteBroadcastEvent>) => void,
+  ) => void;
+  'emote:cancel': (callback?: (result: RoomActionResult<{ cancelled: boolean }>) => void) => void;
+  'seat:toggle': (
+    payload: { seatId?: string },
+    callback?: (
+      result: RoomActionResult<{ seatId: string | null; position: Vec2; facing: FacingDirection }>,
+    ) => void,
   ) => void;
 }

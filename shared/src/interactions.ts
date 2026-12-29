@@ -1,8 +1,11 @@
 import {
   INTERACTION_RANGE_CANDLES,
   INTERACTION_RANGE_FIREPLACE,
+  INTERACTION_RANGE_FRIDGE,
+  INTERACTION_RANGE_SEAT,
   INTERACTION_RANGE_WINDOW,
   ITEM_TYPE_CAKE_SLICE,
+  ITEM_TYPE_FRESH_CAKE,
   ITEM_TYPE_GOLDEN_KEY,
   PARTY_EMOTES,
   PLAYABLE_BOUNDS,
@@ -11,7 +14,9 @@ import {
 import type {
   AmbianceState,
   BalloonPublic,
+  CakeStateSnapshot,
   CandleTargetId,
+  FacingDirection,
   LightingMode,
   PlayerInventory,
   PlayerSnapshot,
@@ -225,4 +230,212 @@ export function getHeldSliceId(inventory: PlayerInventory): string | null {
 
 export function isEmoteValid(emote: string): emote is PartyEmote {
   return (PARTY_EMOTES as readonly string[]).includes(emote);
+}
+
+export function getFridgeAnchor(): Vec2 {
+  const fridge = PARTY_ROOM_WORLD.furniture.find((p) => p.kind === 'cake_fridge');
+  if (fridge) {
+    return {
+      x: fridge.rect.x + fridge.rect.width * 0.5,
+      y: fridge.rect.y + fridge.rect.height,
+    };
+  }
+  return { x: 1068, y: 152 };
+}
+
+export function isNearFridge(position: Vec2): boolean {
+  return isWithinRange(position, getFridgeAnchor(), INTERACTION_RANGE_FRIDGE);
+}
+
+export function hasFreshCake(inventory: PlayerInventory): boolean {
+  return inventory.items.some((item) => item.itemType === ITEM_TYPE_FRESH_CAKE);
+}
+
+/**
+ * Returns true when a whole uncut cake OR at least one unpicked slice is still on the cake table.
+ * Prevents stacking another fresh cake on top of an existing cake.
+ */
+export function isCakeTableOccupied(cake: CakeStateSnapshot): boolean {
+  if (!cake.isCut) {
+    return true;
+  }
+  return cake.slices.some((slice) => slice.status === 'available');
+}
+
+export interface RoomSeat {
+  id: string;
+  propId: string;
+  label: string;
+  position: Vec2;
+  exitPosition: Vec2;
+  facing: FacingDirection;
+}
+
+let cachedRoomSeats: RoomSeat[] | null = null;
+
+/**
+ * Derives every sittable chair, sofa, loveseat, armchair, bistro chair, and bench seat
+ * directly from PARTY_ROOM_WORLD.furniture so coordinates stay in sync with rendering.
+ */
+export function getRoomSeats(): readonly RoomSeat[] {
+  if (cachedRoomSeats) {
+    return cachedRoomSeats;
+  }
+  const seats: RoomSeat[] = [];
+  for (const prop of PARTY_ROOM_WORLD.furniture) {
+    const { x, y, width, height } = prop.rect;
+    const cx = x + width * 0.5;
+    switch (prop.kind) {
+      case 'chair_north':
+        seats.push({
+          id: `${prop.id}_seat`,
+          propId: prop.id,
+          label: 'Chair',
+          position: { x: cx, y: y + 26 },
+          exitPosition: { x: cx, y: y - 10 },
+          facing: 'down',
+        });
+        break;
+      case 'chair_south':
+        seats.push({
+          id: `${prop.id}_seat`,
+          propId: prop.id,
+          label: 'Chair',
+          position: { x: cx, y: y + 28 },
+          exitPosition: { x: cx, y: y + height + 16 },
+          facing: 'up',
+        });
+        break;
+      case 'chair_west':
+        seats.push({
+          id: `${prop.id}_seat`,
+          propId: prop.id,
+          label: 'Chair',
+          position: { x: x + 22, y: y + 28 },
+          exitPosition: { x: x - 14, y: y + 28 },
+          facing: 'right',
+        });
+        break;
+      case 'chair_east':
+        seats.push({
+          id: `${prop.id}_seat`,
+          propId: prop.id,
+          label: 'Chair',
+          position: { x: x + 16, y: y + 28 },
+          exitPosition: { x: x + width + 16, y: y + 28 },
+          facing: 'left',
+        });
+        break;
+      case 'sofa_lounge':
+        seats.push(
+          {
+            id: `${prop.id}_seat_l`,
+            propId: prop.id,
+            label: 'Sofa',
+            position: { x: x + 47, y: y + 44 },
+            exitPosition: { x: x + 47, y: y + height + 18 },
+            facing: 'down',
+          },
+          {
+            id: `${prop.id}_seat_r`,
+            propId: prop.id,
+            label: 'Sofa',
+            position: { x: x + 115, y: y + 44 },
+            exitPosition: { x: x + 115, y: y + height + 18 },
+            facing: 'down',
+          },
+        );
+        break;
+      case 'loveseat_east':
+        seats.push(
+          {
+            id: `${prop.id}_seat_l`,
+            propId: prop.id,
+            label: 'Loveseat',
+            position: { x: x + 44, y: y + 42 },
+            exitPosition: { x: x + 44, y: y + height + 18 },
+            facing: 'down',
+          },
+          {
+            id: `${prop.id}_seat_r`,
+            propId: prop.id,
+            label: 'Loveseat',
+            position: { x: x + 102, y: y + 42 },
+            exitPosition: { x: x + 102, y: y + height + 18 },
+            facing: 'down',
+          },
+        );
+        break;
+      case 'armchair':
+        seats.push({
+          id: `${prop.id}_seat`,
+          propId: prop.id,
+          label: 'Armchair',
+          position: { x: cx, y: y + 44 },
+          exitPosition: { x: cx, y: y + height + 18 },
+          facing: 'down',
+        });
+        break;
+      case 'bistro_chair': {
+        const isLeft = prop.id.endsWith('_l');
+        seats.push({
+          id: `${prop.id}_seat`,
+          propId: prop.id,
+          label: 'Chair',
+          position: { x: cx, y: y + 30 },
+          exitPosition: { x: isLeft ? x - 16 : x + width + 16, y: y + 30 },
+          facing: isLeft ? 'right' : 'left',
+        });
+        break;
+      }
+      case 'entry_bench':
+        seats.push(
+          {
+            id: `${prop.id}_seat_l`,
+            propId: prop.id,
+            label: 'Bench',
+            position: { x: x + 32, y: y + 30 },
+            exitPosition: { x: x + 32, y: y - 16 },
+            facing: 'up',
+          },
+          {
+            id: `${prop.id}_seat_r`,
+            propId: prop.id,
+            label: 'Bench',
+            position: { x: x + 74, y: y + 30 },
+            exitPosition: { x: x + 74, y: y - 16 },
+            facing: 'up',
+          },
+        );
+        break;
+      default:
+        break;
+    }
+  }
+  cachedRoomSeats = seats;
+  return seats;
+}
+
+export function findSeatById(seatId: string): RoomSeat | null {
+  return getRoomSeats().find((seat) => seat.id === seatId) ?? null;
+}
+
+export function findNearestSeat(
+  pos: Vec2,
+  occupiedSeatIds?: ReadonlySet<string>,
+  maxRange: number = INTERACTION_RANGE_SEAT,
+): RoomSeat | null {
+  let bestOpen: RoomSeat | null = null;
+  let bestDist = maxRange;
+  const seats = getRoomSeats();
+  for (let i = 0; i < seats.length; i++) {
+    const seat = seats[i];
+    if (occupiedSeatIds?.has(seat.id)) continue;
+    const dist = distanceBetween(pos, seat.position);
+    if (dist <= bestDist) {
+      bestDist = dist;
+      bestOpen = seat;
+    }
+  }
+  return bestOpen;
 }

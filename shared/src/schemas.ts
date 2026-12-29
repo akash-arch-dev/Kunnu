@@ -142,6 +142,8 @@ export const playerSnapshotSchema = z.object({
   statusEffects: z.array(statusEffectSchema).max(32),
   connectionStatus: connectionStatusSchema,
   lastProcessedInputSeq: z.number().int().min(0),
+  seatId: z.string().max(64).nullable().optional(),
+  isSitting: z.boolean().optional(),
 });
 
 // === v0.2 / v0.3 / v1.0 ACTION SCHEMAS ===
@@ -195,6 +197,9 @@ export const ambianceActionSchema = z.enum([
   'set_all_windows',
   'toggle_fireplace',
   'toggle_candles',
+  'toggle_fridge',
+  'take_fridge_cake',
+  'place_fresh_cake',
 ]);
 
 export const ambianceControlPayloadSchema = z.object({
@@ -212,6 +217,10 @@ export const ambianceStateSchema = z.object({
   mantleCandlesLit: z.boolean(),
   banquetCandlesLit: z.boolean(),
   cakeCandlesLit: z.boolean(),
+  fridgeIsOpen: z.boolean().optional(),
+  fridgeOpenedAt: z.number().finite().nullable().optional(),
+  fridgeChillActive: z.boolean().optional(),
+  chillIntensity: z.number().finite().min(0).max(1).optional(),
   revision: z.number().int().min(0),
   updatedBy: z.string().max(64).nullable(),
 });
@@ -311,6 +320,17 @@ export const giftSummarySchema = z.object({
   message: z.string().max(GIFT_MESSAGE_MAX_LENGTH).optional(),
 });
 
+export const cakeProjectileKindSchema = z.enum(['cake_ball', 'cake_slice', 'whole_cake']);
+
+export const cakeFloorSplatSchema = z.object({
+  id: z.string().min(1).max(64),
+  position: vec2Schema,
+  kind: cakeProjectileKindSchema,
+  createdAt: z.number().finite(),
+  expiresAt: z.number().finite(),
+  rotation: z.number().finite(),
+});
+
 export const cakeBallSnapshotSchema = z.object({
   id: z.string().min(1).max(64),
   ownerId: z.string().min(1).max(64),
@@ -320,8 +340,13 @@ export const cakeBallSnapshotSchema = z.object({
     y: z.number().finite(),
   }),
   radius: z.number().finite().positive(),
+  kind: cakeProjectileKindSchema.optional(),
   ageMs: z.number().finite().min(0).optional(),
   lifetimeMs: z.number().finite().positive().optional(),
+});
+
+export const seatTogglePayloadSchema = z.object({
+  seatId: z.string().trim().min(1).max(64).optional(),
 });
 
 export const emoteSendPayloadSchema = z.object({
@@ -345,6 +370,7 @@ export const roomSnapshotSchema = z.object({
   cake: cakeStateSnapshotSchema,
   gifts: z.array(giftSummarySchema).max(GIFT_MAX_PER_ROOM),
   projectiles: z.array(cakeBallSnapshotSchema).max(32),
+  floorSplats: z.array(cakeFloorSplatSchema).max(32).optional(),
   finaleTriggeredAt: z.number().finite().nullable(),
 });
 
@@ -481,6 +507,12 @@ export const gameEventSchema = z.discriminatedUnion('type', [
     type: z.literal('party:finale'),
     roomCode: roomCodeSchema,
     reason: z.string().min(1).max(160),
+    timestamp: z.number().finite(),
+  }),
+  z.object({
+    type: z.literal('fridge:chill'),
+    roomCode: roomCodeSchema,
+    active: z.boolean(),
     timestamp: z.number().finite(),
   }),
 ]);

@@ -4,8 +4,11 @@ import {
   getWindowAnchor,
   isNearCandleTarget,
   isNearFireplace,
+  isNearFridge,
   isWithinRange,
   INTERACTION_RANGE_WINDOW,
+  FRIDGE_CHILL_DELAY_MS,
+  FRIDGE_CHILL_RAMP_MS,
   type AmbianceAction,
   type AmbianceState,
   type CandleTargetId,
@@ -23,6 +26,10 @@ export class AmbianceSystem {
   private mantleCandlesLit = true;
   private banquetCandlesLit = true;
   private cakeCandlesLit = true;
+  private fridgeIsOpen = false;
+  private fridgeOpenedAt: number | null = null;
+  private fridgeChillActive = false;
+  private chillIntensity = 0;
   private revision = 0;
   private updatedBy: string | null = null;
 
@@ -37,9 +44,68 @@ export class AmbianceSystem {
       mantleCandlesLit: this.mantleCandlesLit,
       banquetCandlesLit: this.banquetCandlesLit,
       cakeCandlesLit: this.cakeCandlesLit,
+      fridgeIsOpen: this.fridgeIsOpen,
+      fridgeOpenedAt: this.fridgeOpenedAt,
+      fridgeChillActive: this.fridgeChillActive,
+      chillIntensity: this.chillIntensity,
       revision: this.revision,
       updatedBy: this.updatedBy,
     };
+  }
+
+  /**
+   * Advances the open-fridge chill timer. Once the fridge stays open for
+   * FRIDGE_CHILL_DELAY_MS (20s), the room chills and intensity ramps 0 -> 1.
+   */
+  updateChill(now: number): {
+    changed: boolean;
+    activeTransition: boolean;
+    active: boolean;
+    state: AmbianceState;
+  } {
+    const prevActive = this.fridgeChillActive;
+    const prevIntensity = this.chillIntensity;
+
+    if (!this.fridgeIsOpen || this.fridgeOpenedAt === null) {
+      this.fridgeChillActive = false;
+      this.chillIntensity = 0;
+    } else {
+      const elapsed = now - this.fridgeOpenedAt;
+      if (elapsed >= FRIDGE_CHILL_DELAY_MS) {
+        this.fridgeChillActive = true;
+        const raw = (elapsed - FRIDGE_CHILL_DELAY_MS) / FRIDGE_CHILL_RAMP_MS;
+        this.chillIntensity = Math.round(Math.min(1, Math.max(0.05, raw)) * 100) / 100;
+      } else {
+        this.fridgeChillActive = false;
+        this.chillIntensity = 0;
+      }
+    }
+
+    const activeTransition = prevActive !== this.fridgeChillActive;
+    const intensityChanged = Math.abs(prevIntensity - this.chillIntensity) >= 0.02;
+    const changed = activeTransition || intensityChanged;
+    if (activeTransition) {
+      this.revision += 1;
+    }
+
+    return {
+      changed,
+      activeTransition,
+      active: this.fridgeChillActive,
+      state: this.getState(),
+    };
+  }
+
+  isFridgeOpen(): boolean {
+    return this.fridgeIsOpen;
+  }
+
+  relightCakeAndTableCandles(actorName: string): AmbianceState {
+    this.cakeCandlesLit = true;
+    this.banquetCandlesLit = true;
+    this.revision += 1;
+    this.updatedBy = actorName;
+    return this.getState();
   }
 
   applyAction(
@@ -51,6 +117,7 @@ export class AmbianceSystem {
       closed?: boolean;
       candleTarget?: CandleTargetId;
       lit?: boolean;
+      now?: number;
     },
   ): RoomActionResult<{
     state: AmbianceState;
@@ -186,6 +253,35 @@ export class AmbianceSystem {
       return {
         ok: true,
         data: { state: this.getState(), candleTarget: target, value: nextLit },
+      };
+    }
+
+    if (action === 'toggle_fridge') {
+      if (!isNearFridge(player.position)) {
+        return {
+          ok: false,
+          error: { code: 'OUT_OF_RANGE', message: 'Walk closer to the fridge to open or close it.' },
+        };
+      }
+      const nextOpen =
+        typeof options?.closed === 'boolean' ? !options.closed : !this.fridgeIsOpen;
+      if (this.fridgeIsOpen !== nextOpen) {
+        this.fridgeIsOpen = nextOpen;
+        if (nextOpen) {
+          this.fridgeOpenedAt = options?.now ?? Date.now();
+          this.fridgeChillActive = false;
+          this.chillIntensity = 0;
+        } else {
+          this.fridgeOpenedAt = null;
+          this.fridgeChillActive = false;
+          this.chillIntensity = 0;
+        }
+        this.revision += 1;
+        this.updatedBy = player.name;
+      }
+      return {
+        ok: true,
+        data: { state: this.getState(), value: nextOpen },
       };
     }
 

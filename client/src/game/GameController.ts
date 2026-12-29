@@ -64,6 +64,7 @@ export interface GameControllerCallbacks {
   onAudioErrorChange: (error: string | null) => void;
   onAudioSettingsChange: (settings: AudioSettings) => void;
   onJoinableDanceChange?: (invite: JoinableDanceInvite | null) => void;
+  onActiveDanceChange?: (emote: PartyEmote | null) => void;
 }
 
 /**
@@ -97,6 +98,7 @@ export class GameController {
   private emotes: ActiveEmoteBubble[] = [];
   private danceInvites = new Map<string, JoinableDanceInvite & { participantIds: string[] }>();
   private lastJoinableKey = '';
+  private lastActiveDance: PartyEmote | null = null;
   private cakeUnlockAnimUntil = 0;
   private cakeCutAnimUntil = 0;
   private finaleUntil = 0;
@@ -280,16 +282,64 @@ export class GameController {
         });
       },
       onCakeBallHit: (event) => {
-        const hitWords = ['SPLAT!', 'BONK!', 'POW!', 'BOOM!'];
+        const hitWords =
+          event.kind === 'whole_cake'
+            ? ['CAKED!', 'MEGA SPLAT!', 'BOOM!']
+            : ['SPLAT!', 'BONK!', 'POW!', 'BOOM!'];
         const word = hitWords[Math.floor(Math.random() * hitWords.length)];
-        this.renderer.spawnBurst(event.position.x, event.position.y, ['#fff5e6', '#f28aa3', '#d9483b', '#ffe073'], 22, 155);
+        this.renderer.spawnBurst(
+          event.position.x,
+          event.position.y,
+          ['#fff5e6', '#f28aa3', '#d9483b', '#ffe073'],
+          event.kind === 'whole_cake' ? 34 : 22,
+          event.kind === 'whole_cake' ? 180 : 155,
+        );
         this.renderer.spawnImpactText(event.position.x, event.position.y - 26, word, '#fff5e6');
         this.hitFlashByPlayer.set(event.targetId, Date.now() + 220);
         this.audio.playSfx('hit');
         // Local-only camera shake when the local player is hit (never shakes remote cameras).
         if (event.targetId === this.localPlayerId) {
-          this.renderer.triggerScreenShake(7, 200);
+          this.renderer.triggerScreenShake(event.kind === 'whole_cake' ? 10 : 7, 220);
           triggerHaptic('hit');
+        }
+      },
+      onCakeSplat: (splat) => {
+        this.renderer.spawnBurst(
+          splat.position.x,
+          splat.position.y,
+          ['#fff5e6', '#ff99b8', '#f7e4cf', '#ffe073'],
+          splat.kind === 'whole_cake' ? 24 : 12,
+          splat.kind === 'whole_cake' ? 140 : 90,
+        );
+        if (this.latestSnapshot) {
+          const existing = this.latestSnapshot.floorSplats ?? [];
+          if (!existing.some((s) => s.id === splat.id)) {
+            this.latestSnapshot = {
+              ...this.latestSnapshot,
+              floorSplats: [...existing, splat],
+            };
+            this.callbacks.onSnapshot(this.latestSnapshot);
+          }
+        }
+      },
+      onSeatUpdated: (event) => {
+        if (this.latestSnapshot) {
+          this.latestSnapshot = {
+            ...this.latestSnapshot,
+            players: this.latestSnapshot.players.map((p) =>
+              p.id === event.playerId
+                ? {
+                    ...p,
+                    seatId: event.seatId,
+                    isSitting: Boolean(event.seatId),
+                    position: { ...event.position },
+                    facing: event.facing,
+                  }
+                : p,
+            ),
+          };
+          this.entityManager.applySnapshot(this.latestSnapshot);
+          this.callbacks.onSnapshot(this.latestSnapshot);
         }
       },
       onGiftReceived: (gift) => {
@@ -406,6 +456,31 @@ export class GameController {
           }
           this.emitJoinableDance(now);
         }
+        this.emitActiveLocalDance(now);
+      },
+      onEmoteCancelled: (event) => {
+        const now = Date.now();
+        this.emotes = this.emotes.filter((e) => e.playerId !== event.playerId);
+        for (const [gid, inv] of this.danceInvites) {
+          if (inv.participantIds.includes(event.playerId)) {
+            inv.participantIds = inv.participantIds.filter((pid) => pid !== event.playerId);
+            inv.currentCount = inv.participantIds.length;
+            if (inv.currentCount === 0) {
+              this.danceInvites.delete(gid);
+            }
+          }
+        }
+        // Re-index any remaining participants in active groups so links stay tidy
+        for (const [gid, inv] of this.danceInvites) {
+          const remaining = this.emotes.filter((e) => e.groupId === gid && e.expiresAt > now);
+          remaining.forEach((entry, idx) => {
+            entry.participantIds = [...inv.participantIds];
+            entry.groupIndex = idx;
+            entry.groupSize = remaining.length;
+          });
+        }
+        this.emitJoinableDance(now);
+        this.emitActiveLocalDance(now);
       },
       onFinale: (event) => {
         this.finaleUntil = Date.now() + 7500;
@@ -686,6 +761,45 @@ export class GameController {
     await this.toggleCandles(elig.nearCandleTarget);
   }
 
+  async toggleFridge(): Promise<void> {
+    this.audio.unlock();
+    const res = await this.network.controlAmbiance('toggle_fridge');
+    if (!res.ok) this.callbacks.onEventNotice(res.error.message);
+  }
+
+  async takeFridgeCake(): Promise<void> {
+    this.audio.unlock();
+    const res = await this.network.controlAmbiance('take_fridge_cake');
+    if (!res.ok) {
+      this.callbacks.onEventNotice(res.error.message);
+    } else {
+      triggerHaptic('pop');
+      this.audio.playSfx('slice');
+    }
+  }
+
+  async placeFreshCake(): Promise<void> {
+    this.audio.unlock();
+    const res = await this.network.controlAmbiance('place_fresh_cake');
+    if (!res.ok) {
+      this.callbacks.onEventNotice(res.error.message);
+    } else {
+      triggerHaptic('celebrate');
+      this.audio.playSfx('unlock');
+    }
+  }
+
+  async toggleSeat(seatId?: string): Promise<void> {
+    if (!this.inRoom || this.roomPaused) return;
+    this.audio.unlock();
+    const res = await this.network.toggleSeat(seatId);
+    if (!res.ok) {
+      this.callbacks.onEventNotice(res.error.message);
+    } else {
+      triggerHaptic('pop');
+    }
+  }
+
   getDjPlaybackProgress(): { elapsedMs: number; durationMs: number; ratio: number } {
     return this.audio.getPlaybackProgress();
   }
@@ -767,6 +881,28 @@ export class GameController {
     }
   }
 
+  async cancelActiveDance(): Promise<void> {
+    this.audio.unlock();
+    const res = await this.network.cancelEmote();
+    if (!res.ok) {
+      this.callbacks.onEventNotice(res.error.message);
+    }
+  }
+
+  private emitActiveLocalDance(now: number): void {
+    let active: PartyEmote | null = null;
+    if (this.localPlayerId) {
+      const bubble = this.emotes.find((e) => e.playerId === this.localPlayerId && e.expiresAt > now);
+      if (bubble && EMOTE_META[bubble.emote].category !== 'quick') {
+        active = bubble.emote;
+      }
+    }
+    if (active !== this.lastActiveDance) {
+      this.lastActiveDance = active;
+      this.callbacks.onActiveDanceChange?.(active);
+    }
+  }
+
   private emitJoinableDance(now: number): void {
     let best: JoinableDanceInvite | null = null;
     for (const [gid, inv] of this.danceInvites) {
@@ -803,7 +939,9 @@ export class GameController {
   async triggerContextInteract(): Promise<void> {
     if (!this.inRoom || this.roomPaused) return;
     const elig = computeInteractionEligibility(this.latestSnapshot, this.localPlayerId);
-    if (elig.canUnlockCake) {
+    if (elig.canPlaceFreshCake) {
+      await this.placeFreshCake();
+    } else if (elig.canUnlockCake) {
       await this.unlockCake();
     } else if (elig.canCutCake) {
       await this.cutCake();
@@ -819,6 +957,8 @@ export class GameController {
       this.callbacks.onOpenDjModal();
     } else if (elig.nearTv) {
       this.callbacks.onOpenTvModal();
+    } else if (elig.nearFridge) {
+      await this.toggleFridge();
     } else if (elig.canSendGift) {
       this.callbacks.onOpenGiftComposeModal();
     } else if (elig.canOpenGifts && elig.nearGiftCorner) {
@@ -829,6 +969,8 @@ export class GameController {
       await this.toggleWindow(elig.nearWindowIndex);
     } else if (elig.nearCandleTarget === 'banquet') {
       await this.toggleCandles('banquet');
+    } else if (elig.isSitting || elig.nearSeat) {
+      await this.toggleSeat(elig.nearSeat?.id);
     }
   }
 
@@ -866,6 +1008,8 @@ export class GameController {
     this.danceInvites.clear();
     this.lastJoinableKey = '';
     this.callbacks.onJoinableDanceChange?.(null);
+    this.lastActiveDance = null;
+    this.callbacks.onActiveDanceChange?.(null);
     this.finaleUntil = 0;
     this.cakeAim = null;
     this.canvasAimPointerId = null;
@@ -996,6 +1140,30 @@ export class GameController {
               ? `${event.playerName} lit the ${label}.`
               : `${event.playerName} blew out the ${label}!`,
           );
+        } else if (event.action === 'toggle_fridge') {
+          this.callbacks.onEventNotice(
+            event.value
+              ? `${event.playerName} opened the cake fridge.`
+              : `${event.playerName} closed the cake fridge.`,
+          );
+        } else if (event.action === 'take_fridge_cake') {
+          this.callbacks.onEventNotice(`${event.playerName} took a fresh cake from the fridge!`);
+        } else if (event.action === 'place_fresh_cake') {
+          this.renderer.spawnBurst(
+            PARTY_ZONES.cake_area.center.x,
+            PARTY_ZONES.cake_area.center.y - 12,
+            ['#ffe082', '#ff99b8', '#fff5e6', '#a8e6cf'],
+            26,
+            150,
+          );
+          this.callbacks.onBannerToast({
+            title: 'Fresh Cake Placed!',
+            subtitle: `${event.playerName} renewed the cake & relit the candles`,
+            tone: 'cake',
+          });
+          this.callbacks.onEventNotice(
+            `${event.playerName} placed a fresh cake on the table & lit the candles!`,
+          );
         }
         break;
       }
@@ -1032,6 +1200,18 @@ export class GameController {
         break;
       case 'party:finale':
         this.callbacks.onEventNotice(event.reason);
+        break;
+      case 'fridge:chill':
+        if (event.active) {
+          this.callbacks.onBannerToast({
+            title: "Brr! It's Getting Chilly!",
+            subtitle: 'Someone left the cake fridge open!',
+            tone: 'gift',
+          });
+          this.callbacks.onEventNotice('Someone left the fridge open — the room is getting chilly!');
+        } else {
+          this.callbacks.onEventNotice('Fridge closed — the room is warming back up.');
+        }
         break;
     }
   }
@@ -1083,6 +1263,7 @@ export class GameController {
     if (this.danceInvites.size > 0 || this.lastJoinableKey !== '') {
       this.emitJoinableDance(now);
     }
+    this.emitActiveLocalDance(now);
 
     const entities = this.inRoom ? this.entityManager.getRenderableEntities() : [];
     const elig = this.inRoom
@@ -1108,6 +1289,7 @@ export class GameController {
           cake: this.latestSnapshot?.cake ?? null,
           gifts: this.latestSnapshot?.gifts ?? [],
           projectiles: this.latestSnapshot?.projectiles ?? [],
+          floorSplats: this.latestSnapshot?.floorSplats ?? [],
           highlightedBalloonId: elig?.nearestBalloon?.id ?? null,
           emotes: this.emotes,
           prompt: elig?.desktopPrompt ?? null,

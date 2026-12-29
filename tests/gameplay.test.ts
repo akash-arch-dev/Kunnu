@@ -11,14 +11,19 @@ import {
   EFFECT_CAKE_HIT,
   EFFECT_CAKE_SMEARED,
   EFFECT_CAKE_STUNNED,
+  FRIDGE_CHILL_DELAY_MS,
   ITEM_TYPE_CAKE_SLICE,
+  ITEM_TYPE_FRESH_CAKE,
   ITEM_TYPE_GOLDEN_KEY,
   PARTY_ZONES,
   PLAYABLE_BOUNDS,
   PLAYER_COLLIDER_RADIUS,
   getBanquetCandleAnchors,
   getFireplaceAnchor,
+  getFridgeAnchor,
+  getRoomSeats,
   getWindowAnchor,
+  isCakeTableOccupied,
   isRoomInCompleteDarkness,
   tvControlPayloadSchema,
   type PartyFinaleEvent,
@@ -629,9 +634,13 @@ describe('Birthday Party Room v0.2/v0.3/v1.0 gameplay systems', () => {
     expect(ambianceEvents.length).toBe(7);
   });
 
-  it('broadcasts timed dance/clap/jump emotes and coordinates couple (2) & group (3+) dances', () => {
+  it('broadcasts timed dance/clap/jump emotes, keeps couple/group dances opt-in, and supports cancelEmote', () => {
     let clock = 5_000_000;
-    const manager = createManager({ now: () => clock });
+    const cancelledIds: string[] = [];
+    const manager = createManager({
+      now: () => clock,
+      onEmoteCancelled: (_code, evt) => cancelledIds.push(evt.playerId),
+    });
     const bb = manager.createRoom('s-bb', 'Kunnu', 'birthday_boy');
     if (!bb.ok) throw new Error('create failed');
     const code = bb.data.roomCode;
@@ -655,7 +664,7 @@ describe('Birthday Party Room v0.2/v0.3/v1.0 gameplay systems', () => {
     const jump = manager.sendEmote('s-bb', 'jump');
     expect(jump.ok && jump.data.durationMs).toBe(5000);
 
-    // Couple dance pairs initiator + nearest player, rejects 3rd joining same full group
+    // Couple dance starts strictly with the initiator (friends do NOT auto-start dancing)
     placePlayer(manager, code, bb.data.playerId, 600, 600);
     placePlayer(manager, code, f1.data.playerId, 680, 600);
     placePlayer(manager, code, f2.data.playerId, 1200, 600);
@@ -663,21 +672,34 @@ describe('Birthday Party Room v0.2/v0.3/v1.0 gameplay systems', () => {
     const waltz = manager.sendEmote('s-bb', 'couple_waltz');
     expect(waltz.ok).toBe(true);
     if (!waltz.ok) return;
-    expect(waltz.data.participantIds).toEqual([bb.data.playerId, f1.data.playerId]);
+    expect(waltz.data.participantIds).toEqual([bb.data.playerId]);
     expect(waltz.data.groupId).toBeTruthy();
 
+    // f1 opts in explicitly by groupId -> now 2 dancers
+    clock += COOLDOWN_EMOTE_MS + 50;
+    const f1JoinWaltz = manager.sendEmote('s-f1', 'couple_waltz', undefined, waltz.data.groupId);
+    expect(f1JoinWaltz.ok).toBe(true);
+    if (f1JoinWaltz.ok) {
+      expect(f1JoinWaltz.data.participantIds).toEqual([bb.data.playerId, f1.data.playerId]);
+    }
+
+    // 3rd player joining full couple dance is rejected
     clock += COOLDOWN_EMOTE_MS + 50;
     const thirdJoin = manager.sendEmote('s-f2', 'couple_waltz', undefined, waltz.data.groupId);
     expect(thirdJoin.ok).toBe(false);
 
-    // Group dance auto-includes nearby player and allows distant player to join by groupId
+    // Group dance also starts opt-in with only the initiator
     clock += COOLDOWN_EMOTE_MS + 50;
     const conga = manager.sendEmote('s-bb', 'group_conga');
     expect(conga.ok).toBe(true);
     if (!conga.ok) return;
     expect(conga.data.durationMs).toBe(10000);
-    expect(conga.data.participantIds).toEqual([bb.data.playerId, f1.data.playerId]);
+    expect(conga.data.participantIds).toEqual([bb.data.playerId]);
 
+    // f1 & f2 opt in explicitly by groupId
+    clock += COOLDOWN_EMOTE_MS + 50;
+    const f1JoinConga = manager.sendEmote('s-f1', 'group_conga', undefined, conga.data.groupId);
+    expect(f1JoinConga.ok).toBe(true);
     clock += COOLDOWN_EMOTE_MS + 50;
     const f2Join = manager.sendEmote('s-f2', 'group_conga', undefined, conga.data.groupId);
     expect(f2Join.ok).toBe(true);
@@ -688,5 +710,249 @@ describe('Birthday Party Room v0.2/v0.3/v1.0 gameplay systems', () => {
         f2.data.playerId,
       ]);
     }
+
+    // Cancelling dance detaches player and broadcasts cancellation
+    const cancelled = manager.cancelEmote('s-f1');
+    expect(cancelled.ok).toBe(true);
+    if (cancelled.ok) expect(cancelled.data.cancelled).toBe(true);
+    expect(cancelledIds).toEqual([f1.data.playerId]);
+  });
+
+  it('supports wall fridge with infinite fresh cakes that renew the cake and relight cake & banquet candles', () => {
+    let clock = 6_000_000;
+    const manager = createManager({ now: () => clock, forcedKeyBalloonIndex: 0 });
+    const bb = manager.createRoom('s-bb', 'Kunnu', 'birthday_boy');
+    if (!bb.ok) throw new Error('create bb failed');
+    const code = bb.data.roomCode;
+    const fr = manager.joinRoom('s-fr', code, 'Sam', 'friend');
+    if (!fr.ok) throw new Error('join fr failed');
+
+    // Unlock and cut the initial cake, then blow out banquet & cake candles
+    const keyBalloon = bb.data.snapshot.balloons.items[0];
+    placePlayer(manager, code, fr.data.playerId, keyBalloon.position.x, keyBalloon.position.y);
+    expect(manager.popBalloon('s-fr', keyBalloon.id).ok).toBe(true);
+    placePlayer(manager, code, bb.data.playerId, PARTY_ZONES.cake_area.center.x, PARTY_ZONES.cake_area.center.y);
+    expect(manager.unlockCake('s-bb').ok).toBe(true);
+    clock += 400;
+    expect(manager.cutCake('s-bb').ok).toBe(true);
+    const bq = getBanquetCandleAnchors()[0];
+    placePlayer(manager, code, fr.data.playerId, bq.x, bq.y + 60);
+    clock += 400;
+    expect(manager.controlAmbiance('s-fr', 'toggle_candles', { candleTarget: 'banquet' }).ok).toBe(true);
+
+    // Out-of-range fridge interactions rejected
+    placePlayer(manager, code, fr.data.playerId, 300, 700);
+    expect(manager.controlAmbiance('s-fr', 'toggle_fridge').ok).toBe(false);
+    expect(manager.controlAmbiance('s-fr', 'take_fridge_cake').ok).toBe(false);
+
+    // Move to the wall fridge near the dining table
+    const fridge = getFridgeAnchor();
+    placePlayer(manager, code, fr.data.playerId, fridge.x, fridge.y + 40);
+    placePlayer(manager, code, bb.data.playerId, fridge.x - 16, fridge.y + 40);
+
+    // Cannot take a cake while fridge is closed
+    clock += 400;
+    expect(manager.controlAmbiance('s-fr', 'take_fridge_cake').ok).toBe(false);
+
+    // Open fridge -> take fresh cake (infinite: BB can also take one!) -> close fridge
+    clock += 400;
+    const opened = manager.controlAmbiance('s-fr', 'toggle_fridge');
+    expect(opened.ok).toBe(true);
+    if (opened.ok) expect(opened.data.fridgeIsOpen).toBe(true);
+
+    clock += 400;
+    expect(manager.controlAmbiance('s-fr', 'take_fridge_cake').ok).toBe(true);
+    clock += 400;
+    expect(manager.controlAmbiance('s-bb', 'take_fridge_cake').ok).toBe(true);
+
+    const frSnap = manager.getRoomSnapshot(code)!.players.find((p) => p.id === fr.data.playerId)!;
+    expect(frSnap.inventory.items.some((i) => i.itemType === ITEM_TYPE_FRESH_CAKE)).toBe(true);
+
+    clock += 400;
+    const closed = manager.controlAmbiance('s-fr', 'toggle_fridge');
+    expect(closed.ok).toBe(true);
+    if (closed.ok) expect(closed.data.fridgeIsOpen).toBe(false);
+
+    // Cannot place a fresh cake while slices are still on the table
+    placePlayer(manager, code, fr.data.playerId, PARTY_ZONES.cake_area.center.x, PARTY_ZONES.cake_area.center.y);
+    clock += 400;
+    expect(isCakeTableOccupied(manager.getRoomSnapshot(code)!.cake)).toBe(true);
+    const blockedPlace = manager.controlAmbiance('s-fr', 'place_fresh_cake');
+    expect(blockedPlace.ok).toBe(false);
+
+    // BB still holds a fresh cake taken earlier, so throwing once throws whole_cake first
+    placePlayer(manager, code, bb.data.playerId, PARTY_ZONES.cake_area.center.x, PARTY_ZONES.cake_area.center.y);
+    clock += COOLDOWN_THROW_MS + 100;
+    const thrownFirstWhole = manager.throwCakeBall('s-bb', 0, 1);
+    expect(thrownFirstWhole.ok).toBe(true);
+    if (thrownFirstWhole.ok) expect(thrownFirstWhole.data.kind).toBe('whole_cake');
+
+    // Clear all 4 available slices (pick up & throw) so the table is free
+    for (let i = 0; i < CAKE_SLICE_COUNT; i++) {
+      clock += 400;
+      const picked = manager.pickupCakeSlice('s-bb');
+      expect(picked.ok).toBe(true);
+      clock += COOLDOWN_THROW_MS + 100;
+      const thrown = manager.throwCakeBall('s-bb', 0, 1);
+      expect(thrown.ok).toBe(true);
+      if (thrown.ok) expect(thrown.data.kind).toBe('cake_slice');
+    }
+    expect(isCakeTableOccupied(manager.getRoomSnapshot(code)!.cake)).toBe(false);
+
+    // Place fresh cake on the cleared cake table -> renews uncut unlocked cake & relights both cake + banquet candles
+    clock += 400;
+    const placed = manager.controlAmbiance('s-fr', 'place_fresh_cake');
+    expect(placed.ok).toBe(true);
+    if (placed.ok) {
+      expect(placed.data.cakeCandlesLit).toBe(true);
+      expect(placed.data.banquetCandlesLit).toBe(true);
+    }
+    const afterSnap = manager.getRoomSnapshot(code)!;
+    expect(afterSnap.cake.isCut).toBe(false);
+    expect(afterSnap.cake.lockState).toBe('unlocked');
+    expect(afterSnap.cake.slices).toHaveLength(0);
+    const frAfter = afterSnap.players.find((p) => p.id === fr.data.playerId)!;
+    expect(frAfter.inventory.items.some((i) => i.itemType === ITEM_TYPE_FRESH_CAKE)).toBe(false);
+  });
+
+  it('throws held whole cake and cake slice leaving floor splats and smearing hit players', () => {
+    let clock = 7_000_000;
+    const splats: string[] = [];
+    const manager = createManager({
+      now: () => clock,
+      onCakeSplat: (_code, splat) => splats.push(splat.kind),
+    });
+    const bb = manager.createRoom('s-bb', 'Kunnu', 'birthday_boy');
+    if (!bb.ok) throw new Error('create bb failed');
+    const code = bb.data.roomCode;
+    const fr = manager.joinRoom('s-fr', code, 'Sam', 'friend');
+    if (!fr.ok) throw new Error('join fr failed');
+
+    // Take a fresh cake from the fridge
+    const fridge = getFridgeAnchor();
+    placePlayer(manager, code, fr.data.playerId, fridge.x, fridge.y + 40);
+    expect(manager.controlAmbiance('s-fr', 'toggle_fridge').ok).toBe(true);
+    clock += 400;
+    expect(manager.controlAmbiance('s-fr', 'take_fridge_cake').ok).toBe(true);
+
+    // Throw whole cake into the open floor (aim toward bottom wall/open room)
+    placePlayer(manager, code, fr.data.playerId, 400, 620);
+    placePlayer(manager, code, bb.data.playerId, 1100, 700);
+    clock += COOLDOWN_THROW_MS + 100;
+    const thrownCake = manager.throwCakeBall('s-fr', 1, 0);
+    expect(thrownCake.ok).toBe(true);
+    if (thrownCake.ok) expect(thrownCake.data.kind).toBe('whole_cake');
+
+    // Fresh cake was consumed from inventory
+    const afterThrow = manager.getRoomSnapshot(code)!.players.find((p) => p.id === fr.data.playerId)!;
+    expect(afterThrow.inventory.items.some((i) => i.itemType === ITEM_TYPE_FRESH_CAKE)).toBe(false);
+
+    // Step simulation until the whole cake splashes on floor/furniture/wall
+    for (let i = 0; i < 40; i++) {
+      clock += 50;
+      manager.tick(0.05);
+    }
+    expect(splats.includes('whole_cake')).toBe(true);
+    expect((manager.getRoomSnapshot(code)!.floorSplats ?? []).length).toBeGreaterThan(0);
+
+    // Take another whole cake and hit Birthday Boy directly -> applies frosting smear!
+    placePlayer(manager, code, fr.data.playerId, fridge.x, fridge.y + 40);
+    clock += 400;
+    expect(manager.controlAmbiance('s-fr', 'take_fridge_cake').ok).toBe(true);
+    placePlayer(manager, code, fr.data.playerId, 500, 640);
+    placePlayer(manager, code, bb.data.playerId, 570, 640);
+    clock += COOLDOWN_THROW_MS + 100;
+    const hitThrow = manager.throwCakeBall('s-fr', 1, 0);
+    expect(hitThrow.ok).toBe(true);
+    if (hitThrow.ok) expect(hitThrow.data.kind).toBe('whole_cake');
+    for (let i = 0; i < 15; i++) {
+      clock += 33;
+      manager.tick(0.033);
+    }
+    const bbAfter = manager.getRoomSnapshot(code)!.players.find((p) => p.id === bb.data.playerId)!;
+    expect(bbAfter.statusEffects.some((e) => e.effectType === EFFECT_CAKE_SMEARED)).toBe(true);
+  });
+
+  it('chills the room after the fridge is left open for 20 seconds and warms up when closed', () => {
+    let clock = 8_000_000;
+    const chillEvents: boolean[] = [];
+    const manager = createManager({
+      now: () => clock,
+      onEvent: (_code, evt) => {
+        if (evt.type === 'fridge:chill') {
+          chillEvents.push(evt.active);
+        }
+      },
+    });
+    const bb = manager.createRoom('s-bb', 'Kunnu', 'birthday_boy');
+    if (!bb.ok) throw new Error('create bb failed');
+    const code = bb.data.roomCode;
+
+    const fridge = getFridgeAnchor();
+    placePlayer(manager, code, bb.data.playerId, fridge.x, fridge.y + 40);
+    expect(manager.controlAmbiance('s-bb', 'toggle_fridge').ok).toBe(true);
+
+    // At 10s open: not chilled yet
+    clock += 10_000;
+    manager.tick(0.033);
+    expect(manager.getRoomSnapshot(code)!.ambiance.fridgeChillActive).toBe(false);
+    expect(manager.getRoomSnapshot(code)!.ambiance.chillIntensity).toBe(0);
+
+    // At 20s open: chill activates!
+    clock += FRIDGE_CHILL_DELAY_MS - 10_000;
+    manager.tick(0.033);
+    expect(manager.getRoomSnapshot(code)!.ambiance.fridgeChillActive).toBe(true);
+    expect(manager.getRoomSnapshot(code)!.ambiance.chillIntensity ?? 0).toBeGreaterThan(0);
+    expect(chillEvents).toEqual([true]);
+
+    // Closing fridge resets chill state cleanly
+    clock += 400;
+    expect(manager.controlAmbiance('s-bb', 'toggle_fridge').ok).toBe(true);
+    manager.tick(0.033);
+    expect(manager.getRoomSnapshot(code)!.ambiance.fridgeChillActive).toBe(false);
+    expect(manager.getRoomSnapshot(code)!.ambiance.chillIntensity).toBe(0);
+  });
+
+  it('allows sitting on every chair and sofa seat, blocks double occupancy, and auto-stands on move', () => {
+    let clock = 9_000_000;
+    const manager = createManager({ now: () => clock });
+    const bb = manager.createRoom('s-bb', 'Kunnu', 'birthday_boy');
+    if (!bb.ok) throw new Error('create bb failed');
+    const code = bb.data.roomCode;
+    const fr = manager.joinRoom('s-fr', code, 'Sam', 'friend');
+    if (!fr.ok) throw new Error('join fr failed');
+
+    const seats = getRoomSeats();
+    expect(seats.length).toBeGreaterThanOrEqual(16);
+    const sofaSeat = seats.find((s) => s.label === 'Sofa')!;
+    const chairSeat = seats.find((s) => s.label === 'Chair')!;
+    expect(sofaSeat).toBeTruthy();
+    expect(chairSeat).toBeTruthy();
+
+    // Sit on sofa seat
+    placePlayer(manager, code, bb.data.playerId, sofaSeat.position.x, sofaSeat.position.y + 40);
+    const sat = manager.toggleSeat('s-bb', sofaSeat.id);
+    expect(sat.ok).toBe(true);
+    if (sat.ok) expect(sat.data.seatId).toBe(sofaSeat.id);
+
+    // Second player cannot occupy the exact same seat
+    placePlayer(manager, code, fr.data.playerId, sofaSeat.position.x, sofaSeat.position.y + 45);
+    const doubleSit = manager.toggleSeat('s-fr', sofaSeat.id);
+    expect(doubleSit.ok).toBe(false);
+
+    // Explicit toggleSeat stands up to exitPosition
+    const stood = manager.toggleSeat('s-bb');
+    expect(stood.ok).toBe(true);
+    if (stood.ok) expect(stood.data.seatId).toBeNull();
+
+    // Sit on dining chair, then send movement input -> auto-stands to exitPosition
+    placePlayer(manager, code, fr.data.playerId, chairSeat.position.x, chairSeat.position.y + 30);
+    const satChair = manager.toggleSeat('s-fr', chairSeat.id);
+    expect(satChair.ok).toBe(true);
+    manager.enqueueInput('s-fr', { seq: 1, moveX: 1, moveY: 0, dt: 0.033, timestamp: clock });
+    manager.tick(0.033);
+    const frSnap = manager.getRoomSnapshot(code)!.players.find((p) => p.id === fr.data.playerId)!;
+    expect(frSnap.seatId).toBeNull();
+    expect(frSnap.isSitting).toBe(false);
   });
 });

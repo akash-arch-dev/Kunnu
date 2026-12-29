@@ -83,6 +83,7 @@ export const INTERACTION_RANGE_PLAYER = 96;
 export const INTERACTION_RANGE_WINDOW = 165;
 export const INTERACTION_RANGE_FIREPLACE = 148;
 export const INTERACTION_RANGE_CANDLES = 138;
+export const INTERACTION_RANGE_FRIDGE = 145;
 
 export const COOLDOWN_DJ_MS = 220;
 export const COOLDOWN_BALLOON_POP_MS = 180;
@@ -90,6 +91,7 @@ export const COOLDOWN_CAKE_ACTION_MS = 250;
 export const COOLDOWN_GIFT_MS = 400;
 export const COOLDOWN_TV_MS = 180;
 export const COOLDOWN_AMBIANCE_MS = 180;
+export const COOLDOWN_FRIDGE_MS = 180;
 export const COOLDOWN_THROW_MS = 800;
 export const COOLDOWN_EMOTE_MS = 1200;
 
@@ -105,6 +107,11 @@ export const CAKE_HIT_DURATION_MS = 4500;
 export const CAKE_SMEAR_DURATION_MS = 9000;
 export const CAKE_FED_DURATION_MS = 5000;
 export const BALLOON_PROJECTILE_HIT_RADIUS = 26;
+export const CAKE_SPLAT_DURATION_MS = 25_000;
+export const CAKE_SPLAT_MAX_ACTIVE = 24;
+export const FRIDGE_CHILL_DELAY_MS = 20_000;
+export const FRIDGE_CHILL_RAMP_MS = 5_000;
+export const INTERACTION_RANGE_SEAT = 86;
 
 export const CAKE_PHYSICS_CONFIG = {
   stunDurationMs: CAKE_STUN_DURATION_MS,
@@ -121,6 +128,7 @@ export const CAKE_PHYSICS_CONFIG = {
 
 export const ITEM_TYPE_GOLDEN_KEY = 'golden_key';
 export const ITEM_TYPE_CAKE_SLICE = 'cake_slice';
+export const ITEM_TYPE_FRESH_CAKE = 'fresh_cake';
 
 export const EFFECT_CAKE_HIT = 'cake_hit';
 export const EFFECT_CAKE_STUNNED = 'cake_stunned';

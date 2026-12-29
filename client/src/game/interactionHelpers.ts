@@ -4,17 +4,24 @@ import {
   PARTY_ZONES,
   findNearestCandleTarget,
   findNearestOtherPlayer,
+  findNearestSeat,
   findNearestUnpoppedBalloon,
   findNearestWindowIndex,
   getFireplaceAnchor,
+  getFridgeAnchor,
   getHeldSliceId,
   getWindowAnchor,
+  hasFreshCake,
   hasGoldenKey,
+  isCakeTableOccupied,
   isNearFireplace,
+  isNearFridge,
   isNearZone,
   type BalloonPublic,
+  type CakeProjectileKind,
   type CandleTargetId,
   type PlayerSnapshot,
+  type RoomSeat,
   type RoomSnapshot,
 } from '@shared/index.ts';
 import type { WorldPromptOverlay } from './Renderer.ts';
@@ -29,6 +36,15 @@ export interface InteractionEligibility {
   fireplaceLit: boolean;
   nearCandleTarget: CandleTargetId | null;
   isNearestCandleLit: boolean;
+  nearFridge: boolean;
+  fridgeIsOpen: boolean;
+  hasFreshCake: boolean;
+  canTakeFridgeCake: boolean;
+  canPlaceFreshCake: boolean;
+  cakeTableOccupied: boolean;
+  isSitting: boolean;
+  nearSeat: RoomSeat | null;
+  heldThrowKind: CakeProjectileKind;
   nearestBalloon: BalloonPublic | null;
   nearCake: boolean;
   canUnlockCake: boolean;
@@ -63,6 +79,15 @@ export function computeInteractionEligibility(
     fireplaceLit: true,
     nearCandleTarget: null,
     isNearestCandleLit: true,
+    nearFridge: false,
+    fridgeIsOpen: false,
+    hasFreshCake: false,
+    canTakeFridgeCake: false,
+    canPlaceFreshCake: false,
+    cakeTableOccupied: false,
+    isSitting: false,
+    nearSeat: null,
+    heldThrowKind: 'cake_ball',
     nearestBalloon: null,
     nearCake: false,
     canUnlockCake: false,
@@ -97,10 +122,13 @@ export function computeInteractionEligibility(
   const isFriend = local.role === 'friend';
   const hasKey = hasGoldenKey(local.inventory);
   const hasSlice = getHeldSliceId(local.inventory) !== null;
+  const playerHasFreshCake = hasFreshCake(local.inventory);
   const nearDj = isNearZone(pos, 'dj_corner');
   const nearTv = isNearZone(pos, 'tv_area');
   const nearWindowIndex = findNearestWindowIndex(pos);
   const ambiance = snapshot.ambiance;
+  const fridgeIsOpen = Boolean(ambiance?.fridgeIsOpen);
+  const nearFridge = isNearFridge(pos);
   const isNearestWindowClosed =
     nearWindowIndex !== null ? Boolean(ambiance?.windowsClosed?.[nearWindowIndex]) : false;
   const allWindowsClosed = Boolean(
@@ -130,11 +158,28 @@ export function computeInteractionEligibility(
   const availableSlices = snapshot.cake.slices.filter((s) => s.status === 'available').length;
   const poppedBalloons = snapshot.balloons.items.filter((b) => b.popped).length;
 
+  const cakeTableOccupied = isCakeTableOccupied(snapshot.cake);
   const canUnlockCake = isBb && hasKey && nearCake && snapshot.cake.lockState === 'locked';
   const canCutCake = isBb && nearCake && snapshot.cake.lockState === 'unlocked' && !snapshot.cake.isCut;
   const canTakeSlice = nearCake && snapshot.cake.isCut && !hasSlice && availableSlices > 0;
+  const canTakeFridgeCake = nearFridge && fridgeIsOpen && !playerHasFreshCake;
+  const canPlaceFreshCake = playerHasFreshCake && nearCake && !cakeTableOccupied;
   const canSendGift = isFriend && nearGiftCorner;
   const canOpenGifts = isBb && unopenedGiftCount > 0;
+
+  const isSitting = Boolean(local.isSitting ?? local.seatId);
+  const occupiedSeatIds = new Set<string>();
+  for (const p of snapshot.players) {
+    if (p.seatId && p.connectionStatus === 'connected') {
+      occupiedSeatIds.add(p.seatId);
+    }
+  }
+  const nearSeat = isSitting ? null : findNearestSeat(pos, occupiedSeatIds);
+  const heldThrowKind: CakeProjectileKind = playerHasFreshCake
+    ? 'whole_cake'
+    : hasSlice
+      ? 'cake_slice'
+      : 'cake_ball';
 
   const feedTarget = hasSlice
     ? findNearestOtherPlayer(pos, local.id, snapshot.players, INTERACTION_RANGE_PLAYER)
@@ -154,7 +199,9 @@ export function computeInteractionEligibility(
   const canSmear = smearTarget !== null;
 
   let desktopPrompt: WorldPromptOverlay | null = null;
-  if (canUnlockCake) {
+  if (canPlaceFreshCake) {
+    desktopPrompt = { position: PARTY_ZONES.cake_area.center, keyLabel: 'E', actionLabel: 'Put Cake on Table' };
+  } else if (canUnlockCake) {
     desktopPrompt = { position: PARTY_ZONES.cake_area.center, keyLabel: 'E', actionLabel: 'Unlock Cake' };
   } else if (canCutCake) {
     desktopPrompt = { position: PARTY_ZONES.cake_area.center, keyLabel: 'E', actionLabel: 'Cut Cake' };
@@ -170,6 +217,12 @@ export function computeInteractionEligibility(
     desktopPrompt = { position: PARTY_ZONES.dj_corner.center, keyLabel: 'E', actionLabel: 'DJ Booth' };
   } else if (nearTv) {
     desktopPrompt = { position: PARTY_ZONES.tv_area.center, keyLabel: 'E', actionLabel: 'TV Controls' };
+  } else if (nearFridge) {
+    desktopPrompt = {
+      position: getFridgeAnchor(),
+      keyLabel: 'E',
+      actionLabel: fridgeIsOpen ? (playerHasFreshCake ? 'Close Fridge' : 'Take Cake / Close') : 'Open Fridge',
+    };
   } else if (canSendGift) {
     desktopPrompt = { position: PARTY_ZONES.gift_corner.center, keyLabel: 'E', actionLabel: 'Send Gift' };
   } else if (isBb && nearGiftCorner && unopenedGiftCount > 0) {
@@ -201,6 +254,18 @@ export function computeInteractionEligibility(
       keyLabel: 'C',
       actionLabel: isNearestCandleLit ? 'Blow Candles' : 'Light Candles',
     };
+  } else if (isSitting) {
+    desktopPrompt = {
+      position: { x: pos.x, y: pos.y - 6 },
+      keyLabel: 'E',
+      actionLabel: 'Stand Up',
+    };
+  } else if (nearSeat) {
+    desktopPrompt = {
+      position: nearSeat.position,
+      keyLabel: 'E',
+      actionLabel: `Sit on ${nearSeat.label}`,
+    };
   }
 
   return {
@@ -213,6 +278,15 @@ export function computeInteractionEligibility(
     fireplaceLit,
     nearCandleTarget,
     isNearestCandleLit,
+    nearFridge,
+    fridgeIsOpen,
+    hasFreshCake: playerHasFreshCake,
+    canTakeFridgeCake,
+    canPlaceFreshCake,
+    cakeTableOccupied,
+    isSitting,
+    nearSeat,
+    heldThrowKind,
     nearestBalloon,
     nearCake,
     canUnlockCake,

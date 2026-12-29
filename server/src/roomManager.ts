@@ -9,6 +9,7 @@ import {
   COOLDOWN_GIFT_MS,
   COOLDOWN_THROW_MS,
   COOLDOWN_AMBIANCE_MS,
+  COOLDOWN_FRIDGE_MS,
   COOLDOWN_TV_MS,
   EMOTE_META,
   FRIEND_COLORS,
@@ -17,6 +18,7 @@ import {
   INTERACTION_RANGE_COUPLE_DANCE,
   INTERACTION_RANGE_GROUP_DANCE,
   INTERACTION_RANGE_PLAYER,
+  ITEM_TYPE_FRESH_CAKE,
   MAIN_ROOM_CODE,
   MAX_FRIENDS_PER_ROOM,
   MAX_PLAYERS_PER_ROOM,
@@ -28,6 +30,13 @@ import {
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
   SIMULATION_TICK_RATE,
+  findNearestSeat,
+  findSeatById,
+  getHeldSliceId,
+  hasFreshCake,
+  isCakeTableOccupied,
+  isNearFridge,
+  isNearZone,
   isWithinRange,
   resolveFurnitureCollisions,
   resolvePlayerCollisions,
@@ -40,6 +49,8 @@ import {
   type CakeBallSnapshot,
   type CakeCutEvent,
   type CakeFedEvent,
+  type CakeFloorSplat,
+  type CakeProjectileKind,
   type CakeSlicePickedEvent,
   type CakeSmearedEvent,
   type CakeUnlockedEvent,
@@ -47,6 +58,7 @@ import {
   type DjAction,
   type DjState,
   type EmoteBroadcastEvent,
+  type FacingDirection,
   type GameEvent,
   type GiftOpenedEvent,
   type GiftSummary,
@@ -130,9 +142,21 @@ export interface RoomManagerOptions {
   onCakeFed?: (roomCode: string, event: CakeFedEvent) => void;
   onCakeSmeared?: (roomCode: string, event: CakeSmearedEvent) => void;
   onCakeBallHit?: (roomCode: string, event: CakeBallHitEvent) => void;
+  onCakeSplat?: (roomCode: string, splat: CakeFloorSplat) => void;
+  onSeatUpdated?: (
+    roomCode: string,
+    event: {
+      roomCode: string;
+      playerId: string;
+      seatId: string | null;
+      position: Vec2;
+      facing: FacingDirection;
+    },
+  ) => void;
   onGiftReceived?: (roomCode: string, gift: GiftSummary) => void;
   onGiftOpened?: (roomCode: string, event: GiftOpenedEvent) => void;
   onEmote?: (roomCode: string, event: EmoteBroadcastEvent) => void;
+  onEmoteCancelled?: (roomCode: string, event: { roomCode: string; playerId: string; timestamp: number }) => void;
   onFinale?: (roomCode: string, event: PartyFinaleEvent) => void;
   forcedKeyBalloonIndex?: number;
   now?: () => number;
@@ -169,6 +193,8 @@ export function toPlayerSnapshot(player: Player): PlayerSnapshot {
     })),
     connectionStatus: player.connectionStatus,
     lastProcessedInputSeq: player.lastProcessedInputSeq,
+    seatId: player.seatId ?? null,
+    isSitting: Boolean(player.seatId),
   };
 }
 
@@ -188,6 +214,7 @@ export function toRoomSnapshot(room: ManagedRoom, serverTime: number): RoomSnaps
     cake: room.cake.getSnapshot(),
     gifts: room.gifts.getPublicSummaries(),
     projectiles: room.projectiles.getSnapshots(serverTime),
+    floorSplats: room.projectiles.getFloorSplats(serverTime),
     finaleTriggeredAt: room.finaleTriggeredAt,
   };
 }
@@ -329,6 +356,8 @@ export class RoomManager {
       disconnectedAt: null,
       knockbackVelocity: { x: 0, y: 0 },
       stunnedUntil: 0,
+      seatId: null,
+      isSitting: false,
     };
   }
 
@@ -772,6 +801,8 @@ export class RoomManager {
       return;
     }
 
+    player.seatId = null;
+    player.isSitting = false;
     room.cake.releaseSliceHeldBy(playerId);
     room.interaction.clearPlayer(playerId);
     room.players.delete(playerId);
@@ -829,6 +860,10 @@ export class RoomManager {
     }
 
     const player = room.players.get(binding.playerId);
+    if (player) {
+      player.seatId = null;
+      player.isSitting = false;
+    }
     room.cake.releaseSliceHeldBy(binding.playerId);
     room.interaction.clearPlayer(binding.playerId);
     room.players.delete(binding.playerId);
@@ -1001,8 +1036,104 @@ export class RoomManager {
       return { ok: true, data: room.ambiance.getState() };
     }
 
-    const cdErr = room.interaction.checkCooldown(player.id, 'ambiance', COOLDOWN_AMBIANCE_MS, now);
+    const cdErr = room.interaction.checkCooldown(
+      player.id,
+      'ambiance',
+      action === 'toggle_fridge' || action === 'take_fridge_cake' || action === 'place_fresh_cake'
+        ? COOLDOWN_FRIDGE_MS
+        : COOLDOWN_AMBIANCE_MS,
+      now,
+    );
     if (cdErr) return { ok: false, error: cdErr };
+
+    // Infinite cake fridge pickup
+    if (action === 'take_fridge_cake') {
+      if (!isNearFridge(player.position)) {
+        return {
+          ok: false,
+          error: { code: 'OUT_OF_RANGE', message: 'Walk closer to the fridge to take a cake.' },
+        };
+      }
+      if (!room.ambiance.isFridgeOpen()) {
+        return {
+          ok: false,
+          error: { code: 'INVALID_STATE', message: 'Open the fridge first!' },
+        };
+      }
+      if (hasFreshCake(player.inventory)) {
+        return {
+          ok: false,
+          error: { code: 'ALREADY_DONE', message: 'You are already carrying a fresh cake!' },
+        };
+      }
+      player.inventory.items.push({
+        id: crypto.randomUUID(),
+        itemType: ITEM_TYPE_FRESH_CAKE,
+        category: 'food',
+        label: 'Fresh Cake',
+        quantity: 1,
+      });
+      room.interaction.markCooldown(player.id, 'ambiance', now);
+      room.interaction.recordEventId(options?.eventId);
+      room.dirty = true;
+      const nextState = room.ambiance.getState();
+      this.options.onAmbianceState?.(room.code, nextState);
+      this.options.onEvent?.(room.code, {
+        type: 'ambiance:updated',
+        roomCode: room.code,
+        action,
+        value: true,
+        playerName: player.name,
+        timestamp: now,
+      });
+      this.pushImmediateSnapshot(room, now);
+      return { ok: true, data: nextState };
+    }
+
+    // Place fresh cake onto the dining/cake table and relight cake + table candles
+    if (action === 'place_fresh_cake') {
+      if (!hasFreshCake(player.inventory)) {
+        return {
+          ok: false,
+          error: { code: 'INVALID_STATE', message: 'Take a fresh cake from the fridge first!' },
+        };
+      }
+      if (!isNearZone(player.position, 'cake_area')) {
+        return {
+          ok: false,
+          error: { code: 'OUT_OF_RANGE', message: 'Walk to the cake table to place the fresh cake.' },
+        };
+      }
+      if (isCakeTableOccupied(room.cake.getSnapshot())) {
+        return {
+          ok: false,
+          error: {
+            code: 'INVALID_STATE',
+            message: 'There is already a cake on the table! Cut and finish or throw the slices first.',
+          },
+        };
+      }
+      const cakeIdx = player.inventory.items.findIndex((item) => item.itemType === ITEM_TYPE_FRESH_CAKE);
+      if (cakeIdx !== -1) {
+        player.inventory.items.splice(cakeIdx, 1);
+      }
+      room.cake.renewCake(now);
+      const nextState = room.ambiance.relightCakeAndTableCandles(player.name);
+      room.interaction.markCooldown(player.id, 'ambiance', now);
+      room.interaction.recordEventId(options?.eventId);
+      room.dirty = true;
+      this.options.onAmbianceState?.(room.code, nextState);
+      this.options.onEvent?.(room.code, {
+        type: 'ambiance:updated',
+        roomCode: room.code,
+        action,
+        value: true,
+        playerName: player.name,
+        timestamp: now,
+      });
+      this.pushImmediateSnapshot(room, now);
+      return { ok: true, data: nextState };
+    }
 
     const cakeIsCut = room.cake.getSnapshot().isCut;
     const result = room.ambiance.applyAction(player, action, cakeIsCut, {
@@ -1010,6 +1141,7 @@ export class RoomManager {
       closed: options?.closed,
       candleTarget: options?.candleTarget,
       lit: options?.lit,
+      now,
     });
     if (!result.ok) {
       return result;
@@ -1407,9 +1539,112 @@ export class RoomManager {
 
     room.interaction.markCooldown(player.id, 'cake_throw', now);
     room.interaction.recordEventId(eventId);
-    const spawned = room.projectiles.spawn(player, now, aimX, aimY);
+
+    let kind: CakeProjectileKind = 'cake_ball';
+    let consumedHeldItem = false;
+    if (hasFreshCake(player.inventory)) {
+      const cakeIdx = player.inventory.items.findIndex((item) => item.itemType === ITEM_TYPE_FRESH_CAKE);
+      if (cakeIdx !== -1) {
+        player.inventory.items.splice(cakeIdx, 1);
+      }
+      kind = 'whole_cake';
+      consumedHeldItem = true;
+    } else if (getHeldSliceId(player.inventory) !== null) {
+      const consumed = room.cake.consumeHeldSliceForThrow(player);
+      if (consumed) {
+        kind = 'cake_slice';
+        consumedHeldItem = true;
+      }
+    }
+
+    const spawned = room.projectiles.spawn(player, now, aimX, aimY, kind);
     room.dirty = true;
+    if (consumedHeldItem) {
+      this.pushImmediateSnapshot(room, now);
+    }
     return { ok: true, data: spawned };
+  }
+
+  toggleSeat(
+    socketId: string,
+    requestedSeatId?: string,
+  ): RoomActionResult<{ seatId: string | null; position: Vec2; facing: FacingDirection }> {
+    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    // If already sitting, stand up at the seat's clear exit position.
+    if (player.seatId) {
+      const currentSeat = findSeatById(player.seatId);
+      player.seatId = null;
+      player.isSitting = false;
+      if (currentSeat) {
+        player.position = resolveWorldBounds(
+          resolveFurnitureCollisions({ ...currentSeat.exitPosition }, PLAYER_COLLIDER_RADIUS),
+          PLAYER_COLLIDER_RADIUS,
+        );
+      }
+      player.velocity = { x: 0, y: 0 };
+      player.animationState = 'idle';
+      room.dirty = true;
+      const event = {
+        roomCode: room.code,
+        playerId: player.id,
+        seatId: null,
+        position: { ...player.position },
+        facing: player.facing,
+      };
+      this.options.onSeatUpdated?.(room.code, event);
+      this.pushImmediateSnapshot(room, now);
+      return { ok: true, data: { seatId: null, position: event.position, facing: event.facing } };
+    }
+
+    const occupied = new Set<string>();
+    for (const p of room.players.values()) {
+      if (p.seatId && p.connectionStatus === 'connected') {
+        occupied.add(p.seatId);
+      }
+    }
+
+    let seat = requestedSeatId ? findSeatById(requestedSeatId) : null;
+    if (requestedSeatId && !seat) {
+      return { ok: false, error: { code: 'NOT_FOUND', message: 'That seat could not be found.' } };
+    }
+    if (seat && occupied.has(seat.id)) {
+      return { ok: false, error: { code: 'ALREADY_DONE', message: 'Someone is already sitting there!' } };
+    }
+    if (seat && !isWithinRange(player.position, seat.position, 92)) {
+      return { ok: false, error: { code: 'OUT_OF_RANGE', message: 'Walk closer to that seat to sit down.' } };
+    }
+    if (!seat) {
+      seat = findNearestSeat(player.position, occupied);
+    }
+    if (!seat) {
+      return {
+        ok: false,
+        error: { code: 'OUT_OF_RANGE', message: 'Walk closer to an open chair or sofa to sit down.' },
+      };
+    }
+
+    player.seatId = seat.id;
+    player.isSitting = true;
+    player.position = { ...seat.position };
+    player.facing = seat.facing;
+    player.velocity = { x: 0, y: 0 };
+    player.knockbackVelocity = { x: 0, y: 0 };
+    player.animationState = 'idle';
+    room.dirty = true;
+    const event = {
+      roomCode: room.code,
+      playerId: player.id,
+      seatId: seat.id,
+      position: { ...player.position },
+      facing: player.facing,
+    };
+    this.options.onSeatUpdated?.(room.code, event);
+    this.pushImmediateSnapshot(room, now);
+    return { ok: true, data: { seatId: seat.id, position: event.position, facing: event.facing } };
   }
 
   sendGift(
@@ -1575,25 +1810,14 @@ export class RoomManager {
       return { ok: true, data: event };
     }
 
-    // Starting a new couple or group dance — auto-include eligible nearby players
+    // Starting a new couple or group dance — friends are NOT auto-pulled; they opt in via Join Dance!
     const maxParticipants = meta.maxParticipants ?? (meta.category === 'couple' ? 2 : 4);
-    const joinRange =
-      meta.category === 'couple' ? INTERACTION_RANGE_COUPLE_DANCE : INTERACTION_RANGE_GROUP_DANCE;
+    void INTERACTION_RANGE_COUPLE_DANCE;
+    void INTERACTION_RANGE_GROUP_DANCE;
 
-    const nearby = Array.from(room.players.values())
-      .filter((other) => other.id !== player.id && other.connectionStatus === 'connected')
-      .map((other) => ({
-        player: other,
-        dist: Math.hypot(other.position.x - player.position.x, other.position.y - player.position.y),
-      }))
-      .filter((entry) => entry.dist <= joinRange)
-      .sort((a, b) => a.dist - b.dist)
-      .slice(0, maxParticipants - 1)
-      .map((entry) => entry.player.id);
+    const participantIds = [player.id];
 
-    const participantIds = [player.id, ...nearby];
-
-    // Detach all new participants from any prior dance group
+    // Detach initiator from any prior dance group
     for (const [id, group] of room.activeDanceGroups) {
       group.participantIds = group.participantIds.filter((pid) => !participantIds.includes(pid));
       if (group.participantIds.length === 0) {
@@ -1624,6 +1848,29 @@ export class RoomManager {
     };
     this.options.onEmote?.(room.code, event);
     return { ok: true, data: event };
+  }
+
+  cancelEmote(socketId: string): RoomActionResult<{ cancelled: boolean }> {
+    const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
+    if (!ctx.ok) return ctx;
+    const { room, player } = ctx;
+    const now = this.now();
+
+    for (const [id, group] of room.activeDanceGroups) {
+      if (group.participantIds.includes(player.id)) {
+        group.participantIds = group.participantIds.filter((pid) => pid !== player.id);
+        if (group.participantIds.length === 0) {
+          room.activeDanceGroups.delete(id);
+        }
+      }
+    }
+
+    this.options.onEmoteCancelled?.(room.code, {
+      roomCode: room.code,
+      playerId: player.id,
+      timestamp: now,
+    });
+    return { ok: true, data: { cancelled: true } };
   }
 
   enqueueInput(socketId: string, input: PlayerInput): boolean {
@@ -1668,7 +1915,23 @@ export class RoomManager {
 
       room.tick += 1;
       const bodies: Player[] = [];
+      const allConnected: Player[] = [];
       let anyChanged = false;
+
+      // Advance open-fridge chill timer (chills the room after 20s left open).
+      const chillUpdate = room.ambiance.updateChill(now);
+      if (chillUpdate.changed) {
+        anyChanged = true;
+        this.options.onAmbianceState?.(room.code, chillUpdate.state);
+      }
+      if (chillUpdate.activeTransition) {
+        this.options.onEvent?.(room.code, {
+          type: 'fridge:chill',
+          roomCode: room.code,
+          active: chillUpdate.active,
+          timestamp: now,
+        });
+      }
 
       for (const player of room.players.values()) {
         // Expire temporary status effects cleanly.
@@ -1703,6 +1966,34 @@ export class RoomManager {
           if (isStunned) {
             // During the 200ms hit stun, block normal movement control while still
             // acknowledging input sequences so reconciliation never snaps/teleports.
+            player.lastProcessedInputSeq = input.seq;
+            processedCount++;
+            continue;
+          }
+
+          if (player.seatId && (Math.abs(input.moveX) > 0.1 || Math.abs(input.moveY) > 0.1)) {
+            const seat = findSeatById(player.seatId);
+            player.seatId = null;
+            player.isSitting = false;
+            if (seat) {
+              player.position = resolveWorldBounds(
+                resolveFurnitureCollisions({ ...seat.exitPosition }, PLAYER_COLLIDER_RADIUS),
+                PLAYER_COLLIDER_RADIUS,
+              );
+            }
+            this.options.onSeatUpdated?.(room.code, {
+              roomCode: room.code,
+              playerId: player.id,
+              seatId: null,
+              position: { ...player.position },
+              facing: player.facing,
+            });
+            movedThisTick = true;
+          }
+
+          if (player.seatId) {
+            player.velocity = { x: 0, y: 0 };
+            player.animationState = 'idle';
             player.lastProcessedInputSeq = input.seq;
             processedCount++;
             continue;
@@ -1777,7 +2068,10 @@ export class RoomManager {
           }
         }
 
-        bodies.push(player);
+        allConnected.push(player);
+        if (!player.seatId) {
+          bodies.push(player);
+        }
       }
 
       if (bodies.length > 1) {
@@ -1793,12 +2087,15 @@ export class RoomManager {
         }
       }
 
-      // Advance authoritative cake-ball projectiles (player knockback/stun + balloon popping).
-      if (room.projectiles.hasActive()) {
+      // Advance authoritative cake-ball / cake / slice projectiles and floor splats.
+      if (room.projectiles.hasActive() || room.projectiles.hasSplats()) {
         const balloonItems = room.balloons.getSnapshot().items;
-        const projStep = room.projectiles.step(room.code, bodies, clampedDt, now, balloonItems);
-        if (projStep.changed) {
+        const projStep = room.projectiles.step(room.code, allConnected, clampedDt, now, balloonItems);
+        if (projStep.changed || projStep.splatsChanged) {
           anyChanged = true;
+        }
+        for (let i = 0; i < projStep.newSplats.length; i++) {
+          this.options.onCakeSplat?.(room.code, projStep.newSplats[i]);
         }
         if (projStep.balloonHits.length > 0) {
           const birthdayBoy = this.findBirthdayBoy(room);
