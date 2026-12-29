@@ -4,6 +4,7 @@ import {
   INTERACTION_RANGE_WINDOW,
   ITEM_TYPE_CAKE_SLICE,
   ITEM_TYPE_GOLDEN_KEY,
+  PARTY_EMOTES,
   PLAYABLE_BOUNDS,
   type PartyEmote,
 } from './constants.ts';
@@ -223,12 +224,5 @@ export function getHeldSliceId(inventory: PlayerInventory): string | null {
 }
 
 export function isEmoteValid(emote: string): emote is PartyEmote {
-  return (
-    emote === 'wave' ||
-    emote === 'cheer' ||
-    emote === 'heart' ||
-    emote === 'laugh' ||
-    emote === 'party' ||
-    emote === 'cake'
-  );
+  return (PARTY_EMOTES as readonly string[]).includes(emote);
 }

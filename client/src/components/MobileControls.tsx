@@ -20,12 +20,13 @@ import {
 } from 'lucide-react';
 import {
   EMOTE_META,
-  PARTY_EMOTES,
   type CandleTargetId,
   type LightingMode,
   type PartyEmote,
 } from '@shared/index.ts';
+import type { JoinableDanceInvite } from '../game/GameController.ts';
 import type { InteractionEligibility } from '../game/interactionHelpers.ts';
+import { EmotePicker } from './EmotePicker.tsx';
 import { VirtualJoystick } from './VirtualJoystick.tsx';
 
 interface MobileControlsProps {
@@ -49,7 +50,8 @@ interface MobileControlsProps {
   onTakeSlice: () => void;
   onFeed: () => void;
   onSmear: () => void;
-  onSendEmote: (emote: PartyEmote) => void;
+  onSendEmote: (emote: PartyEmote, groupId?: string) => void;
+  joinableDance?: JoinableDanceInvite | null;
 }
 
 interface ActionButtonProps {
@@ -379,6 +381,7 @@ export function MobileControls({
   onFeed,
   onSmear,
   onSendEmote,
+  joinableDance,
 }: MobileControlsProps) {
   const [emoteOpen, setEmoteOpen] = useState(false);
 
@@ -410,36 +413,31 @@ export function MobileControls({
           paddingRight: 'env(safe-area-inset-right)',
         }}
       >
-        {/* Expandable quick emote bar */}
+        {/* Expandable grouped emote & dance picker */}
         {emoteOpen && (
-          <div
-            className="touch-control pointer-events-auto flex items-center gap-1 rounded-xl border border-[#c89854]/75 bg-[#211510]/92 p-1.5 backdrop-blur-sm"
-            role="group"
-            aria-label="Quick emotes"
-            data-testid="mobile-emote-bar"
-          >
-            {PARTY_EMOTES.map((emote) => (
-              <button
-                key={emote}
-                type="button"
-                data-testid={`mobile-emote-${emote}`}
-                aria-label={EMOTE_META[emote].label}
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onSendEmote(emote);
-                  setEmoteOpen(false);
-                }}
-                className="touch-control flex h-11 w-11 items-center justify-center rounded-lg border border-transparent bg-[#332118] text-xl transition-transform active:scale-90 active:border-[#f2c14e]"
-              >
-                <span aria-hidden="true">{EMOTE_META[emote].symbol}</span>
-              </button>
-            ))}
-          </div>
+          <EmotePicker
+            compact
+            testIdPrefix="mobile-emote"
+            onSelect={(emote) => {
+              onSendEmote(emote);
+              setEmoteOpen(false);
+            }}
+          />
         )}
 
         {/* Contextual dedicated buttons row */}
         <div className="pointer-events-none flex max-w-[62vw] flex-wrap-reverse items-end justify-end gap-2 landscape:max-w-[54vw]">
+          {joinableDance && (
+            <PointerActionButton
+              testId="btn-action-join-dance"
+              label="JOIN"
+              accent={EMOTE_META[joinableDance.emote].category === 'couple' ? 'fun' : 'dj'}
+              disabled={disabled}
+              icon={<span className="text-sm leading-none">{EMOTE_META[joinableDance.emote].symbol}</span>}
+              onTrigger={() => onSendEmote(joinableDance.emote, joinableDance.groupId)}
+            />
+          )}
+
           {eligibility.canUnlockCake && (
             <PointerActionButton
               testId="btn-action-unlock"

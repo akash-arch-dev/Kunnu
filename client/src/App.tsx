@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   APP_CONFIG,
+  EMOTE_META,
   MAIN_ROOM_CODE,
   MAX_FRIENDS_PER_ROOM,
   MAX_PLAYERS_PER_ROOM,
@@ -44,7 +45,7 @@ import {
   TvModal,
 } from './components/PartyModals.tsx';
 import type { AudioSettings } from './game/AudioEngine.ts';
-import { GameController } from './game/GameController.ts';
+import { GameController, type JoinableDanceInvite } from './game/GameController.ts';
 import { computeInteractionEligibility } from './game/interactionHelpers.ts';
 import type { NetworkConnectionState } from './game/NetworkClient.ts';
 import { useFullscreen } from './hooks/useFullscreen.ts';
@@ -117,6 +118,7 @@ export function App() {
   const [activeModal, setActiveModal] = useState<'none' | 'dj' | 'tv' | 'gift_compose' | 'gift_inbox'>('none');
   const [revealedGift, setRevealedGift] = useState<GiftOpenedEvent | null>(null);
   const [bannerToast, setBannerToast] = useState<BannerToast | null>(null);
+  const [joinableDance, setJoinableDance] = useState<JoinableDanceInvite | null>(null);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>({
@@ -171,6 +173,7 @@ export function App() {
       onAutoplayBlockedChange: (blocked) => setAutoplayBlocked(blocked),
       onAudioErrorChange: (error) => setAudioError(error),
       onAudioSettingsChange: (settings) => setAudioSettings(settings),
+      onJoinableDanceChange: (invite) => setJoinableDance(invite),
     });
 
     controllerRef.current = controller;
@@ -313,8 +316,8 @@ export function App() {
     void controllerRef.current?.toggleCandles(candleTarget);
   }, []);
 
-  const handleSendEmote = useCallback((emote: PartyEmote) => {
-    void controllerRef.current?.sendEmote(emote);
+  const handleSendEmote = useCallback((emote: PartyEmote, groupId?: string) => {
+    void controllerRef.current?.sendEmote(emote, groupId);
   }, []);
 
   const handleUpdateAudioSettings = useCallback((partial: Partial<AudioSettings>) => {
@@ -466,11 +469,33 @@ export function App() {
           {isInGame &&
             !showTouchControls &&
             activeModal === 'none' &&
-            (eligibility.nearDj ||
+            (joinableDance ||
+              eligibility.nearDj ||
               eligibility.nearWindowIndex !== null ||
               eligibility.nearFireplace ||
               eligibility.nearCandleTarget !== null) && (
               <div className="pointer-events-none absolute bottom-4 left-1/2 z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center justify-center gap-2">
+                {joinableDance && (
+                  <button
+                    type="button"
+                    data-testid="desktop-btn-join-dance"
+                    onClick={() => handleSendEmote(joinableDance.emote, joinableDance.groupId)}
+                    className={`rpg-panel pointer-events-auto inline-flex h-10 items-center gap-2 rounded-xl border-2 px-3.5 text-xs font-bold shadow-lg transition-transform hover:scale-105 active:scale-95 ${
+                      EMOTE_META[joinableDance.emote].category === 'couple'
+                        ? 'border-[#ff9ec7] bg-[#4a1d35]/95 text-[#ffe8f2]'
+                        : 'border-[#85dcff] bg-[#18384a]/95 text-[#e6f8ff]'
+                    }`}
+                  >
+                    <span className="text-base" aria-hidden="true">
+                      {EMOTE_META[joinableDance.emote].symbol}
+                    </span>
+                    <span>
+                      Join {joinableDance.hostName}&apos;s {EMOTE_META[joinableDance.emote].label} (
+                      {joinableDance.currentCount}/{joinableDance.maxCount})
+                    </span>
+                  </button>
+                )}
+
                 {eligibility.nearDj && (
                   <div
                     data-testid="desktop-dj-lights-bar"
@@ -639,6 +664,7 @@ export function App() {
               onFeed={() => void controllerRef.current?.feedNearest()}
               onSmear={() => void controllerRef.current?.smearBirthdayBoy()}
               onSendEmote={handleSendEmote}
+              joinableDance={joinableDance}
             />
           )}
 

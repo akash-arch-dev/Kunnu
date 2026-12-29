@@ -37,7 +37,12 @@ const MAX_PARTICLES = 180;
 export interface ActiveEmoteBubble {
   playerId: string;
   emote: PartyEmote;
+  startedAt: number;
   expiresAt: number;
+  groupId?: string;
+  participantIds?: string[];
+  groupIndex?: number;
+  groupSize?: number;
 }
 
 export interface WorldPromptOverlay {
@@ -95,6 +100,20 @@ interface FloatingImpactText {
   maxLife: number;
 }
 
+interface FloatingEmojiPop {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  symbol: string;
+  size: number;
+  life: number;
+  maxLife: number;
+  wobblePhase: number;
+  wobbleAmp: number;
+  rotAmp: number;
+}
+
 interface CachedTvImage {
   url: string;
   img: HTMLImageElement;
@@ -120,6 +139,8 @@ export class Renderer {
   private readonly particlePool: Particle[] = [];
   private poolCursor = 0;
   private readonly floatingTexts: FloatingImpactText[] = [];
+  private readonly emojiPops: FloatingEmojiPop[] = [];
+  private readonly emojiPopTimers = new Map<string, number>();
   private readonly tvImageCache = new Map<string, CachedTvImage>();
   private lastTvImageKey: string | null = null;
   private tvFadeStartMs = 0;
@@ -196,6 +217,28 @@ export class Renderer {
       life: 0,
       maxLife: 760,
     });
+  }
+
+  spawnEmojiPop(x: number, y: number, symbol: string, count = 1): void {
+    for (let i = 0; i < count; i++) {
+      if (this.emojiPops.length >= 90) {
+        this.emojiPops.shift();
+      }
+      const spread = (Math.random() - 0.5) * 18;
+      this.emojiPops.push({
+        x: x + spread,
+        y: y + (Math.random() - 0.5) * 6,
+        vx: (Math.random() - 0.5) * 48,
+        vy: -(52 + Math.random() * 38),
+        symbol,
+        size: 11 + Math.random() * 5,
+        life: 0,
+        maxLife: 920 + Math.random() * 380,
+        wobblePhase: Math.random() * Math.PI * 2,
+        wobbleAmp: 5 + Math.random() * 8,
+        rotAmp: (Math.random() - 0.5) * 0.42,
+      });
+    }
   }
 
   spawnBurst(
@@ -297,6 +340,19 @@ export class Renderer {
         this.floatingTexts.splice(i, 1);
       } else {
         ft.y -= dtSec * 36;
+      }
+    }
+
+    for (let i = this.emojiPops.length - 1; i >= 0; i--) {
+      const ep = this.emojiPops[i];
+      ep.life += dtMs;
+      if (ep.life >= ep.maxLife) {
+        this.emojiPops.splice(i, 1);
+      } else {
+        ep.vx *= Math.pow(0.28, dtSec);
+        ep.vy += 12 * dtSec;
+        ep.x += ep.vx * dtSec;
+        ep.y += ep.vy * dtSec;
       }
     }
   }
@@ -518,6 +574,11 @@ export class Renderer {
       });
     }
 
+    // Synchronized couple & group dance floor rings/ribbons underneath characters
+    if (dynamic?.emotes && dynamic.emotes.length > 0) {
+      this.drawDanceFloorLinks(ctx, entities, dynamic.emotes, now, elapsedMs, postLightmapOverlays);
+    }
+
     drawQueue.sort((a, b) => a.sortY - b.sortY);
     for (let i = 0; i < drawQueue.length; i++) {
       drawQueue[i].draw(ctx);
@@ -571,11 +632,12 @@ export class Renderer {
     this.drawSunbeamDustMotes(ctx, elapsedMs, this.darknessAlpha, windowsClosed);
     this.drawBuntingAndLights(ctx, elapsedMs, dynamic?.dj ?? null, this.darknessAlpha, this.partyLightsAlpha);
 
-    // Layer 5b: Crisp post-lightmap particles, player name tags, emote bubbles & floating impact text
+    // Layer 5b: Crisp post-lightmap particles, player name tags, popping emojis & floating impact text
     this.drawParticles(ctx);
     for (let i = 0; i < postLightmapOverlays.length; i++) {
       postLightmapOverlays[i](ctx);
     }
+    this.drawEmojiPops(ctx);
     this.drawFloatingTexts(ctx);
 
     // Layer 6: Contextual world-space prompt pill (for desktop `[E] ...`)
@@ -1676,6 +1738,41 @@ export class Renderer {
     ctx.restore();
   }
 
+  private drawEmojiPops(ctx: CanvasRenderingContext2D): void {
+    if (this.emojiPops.length === 0) return;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < this.emojiPops.length; i++) {
+      const ep = this.emojiPops[i];
+      const p = Math.max(0, Math.min(1, ep.life / ep.maxLife));
+      // Bouncy pop-in scale, steady float, smooth fade-out
+      let scale = 1;
+      if (p < 0.16) {
+        const u = p / 0.16;
+        scale = 0.25 + u * 0.95;
+      } else if (p < 0.3) {
+        const u = (p - 0.16) / 0.14;
+        scale = 1.2 - u * 0.2;
+      } else {
+        scale = 1 - (p - 0.3) * 0.15;
+      }
+      const alpha = p > 0.65 ? Math.max(0, 1 - (p - 0.65) / 0.35) : 1;
+      const swayX = Math.sin(ep.wobblePhase + p * Math.PI * 2.2) * ep.wobbleAmp * p;
+      const rot = Math.sin(ep.wobblePhase + p * Math.PI * 2) * ep.rotAmp;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(ep.x + swayX, ep.y);
+      ctx.rotate(rot);
+      ctx.scale(scale, scale);
+      ctx.font = `${Math.round(ep.size)}px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+      ctx.fillText(ep.symbol, 0, 0);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   private drawFireplaceFlames(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -1803,6 +1900,135 @@ export class Renderer {
     }
   }
 
+  private drawDanceFloorLinks(
+    ctx: CanvasRenderingContext2D,
+    entities: readonly RenderableEntity[],
+    emotes: readonly ActiveEmoteBubble[],
+    now: number,
+    elapsedMs: number,
+    postLightmapOverlays: Array<(targetCtx: CanvasRenderingContext2D) => void>,
+  ): void {
+    const groups = new Map<string, { emote: PartyEmote; dancers: RenderableEntity[]; startedAt: number }>();
+    for (const bubble of emotes) {
+      if (!bubble.groupId || bubble.expiresAt <= now) continue;
+      const entity = entities.find((e) => e.id === bubble.playerId);
+      if (!entity) continue;
+      let entry = groups.get(bubble.groupId);
+      if (!entry) {
+        entry = { emote: bubble.emote, dancers: [], startedAt: bubble.startedAt };
+        groups.set(bubble.groupId, entry);
+      }
+      entry.dancers.push(entity);
+    }
+
+    for (const group of groups.values()) {
+      const t = Math.max(0, now - group.startedAt);
+      const pulse = 0.5 + 0.5 * Math.sin(t * 0.01);
+      const isCouple = group.emote === 'couple_waltz' || group.emote === 'couple_twirl';
+      const isConga = group.emote === 'group_conga';
+      const isCircle = group.emote === 'group_circle';
+      const isWave = group.emote === 'group_wave';
+
+      ctx.save();
+      if (group.dancers.length === 1) {
+        // Open invite pulsing ring while waiting for partner/friends
+        const solo = group.dancers[0];
+        const r = 24 + pulse * 10;
+        ctx.strokeStyle = isCouple
+          ? `rgba(255, 138, 184, ${0.4 + pulse * 0.35})`
+          : `rgba(110, 224, 255, ${0.4 + pulse * 0.35})`;
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath();
+        ctx.ellipse(solo.position.x, solo.position.y + 2, r, r * 0.55, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+        continue;
+      }
+
+      if (isCouple && group.dancers.length >= 2) {
+        const a = group.dancers[0];
+        const b = group.dancers[1];
+        const mx = (a.position.x + b.position.x) * 0.5;
+        const my = (a.position.y + b.position.y) * 0.5;
+        const dist = Math.hypot(b.position.x - a.position.x, b.position.y - a.position.y);
+        const grad = ctx.createRadialGradient(mx, my, 4, mx, my, Math.max(36, dist * 0.65));
+        grad.addColorStop(0, group.emote === 'couple_waltz' ? 'rgba(255, 128, 178, 0.28)' : 'rgba(255, 200, 110, 0.28)');
+        grad.addColorStop(1, 'rgba(255, 128, 178, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.ellipse(mx, my + 2, Math.max(40, dist * 0.65), Math.max(24, dist * 0.38), 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle =
+          group.emote === 'couple_waltz'
+            ? `rgba(255, 148, 194, ${0.55 + pulse * 0.3})`
+            : `rgba(255, 214, 112, ${0.55 + pulse * 0.3})`;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(a.position.x, a.position.y + 2);
+        ctx.lineTo(b.position.x, b.position.y + 2);
+        ctx.stroke();
+
+        // Floating heart between couple kept crisp above lightmap
+        const heartY = my - 46 - Math.sin(elapsedMs * 0.008) * 6;
+        postLightmapOverlays.push((targetCtx) => {
+          targetCtx.save();
+          targetCtx.font = '16px system-ui, sans-serif';
+          targetCtx.textAlign = 'center';
+          targetCtx.textBaseline = 'middle';
+          targetCtx.fillText(group.emote === 'couple_waltz' ? '💖' : '✨', mx, heartY);
+          targetCtx.restore();
+        });
+      } else if (isConga) {
+        ctx.strokeStyle = `rgba(255, 210, 96, ${0.55 + pulse * 0.35})`;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([8, 6]);
+        ctx.lineDashOffset = -(t * 0.06);
+        ctx.beginPath();
+        group.dancers.forEach((d, idx) => {
+          if (idx === 0) ctx.moveTo(d.position.x, d.position.y + 2);
+          else ctx.lineTo(d.position.x, d.position.y + 2);
+        });
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if (isCircle) {
+        let cx = 0;
+        let cy = 0;
+        for (const d of group.dancers) {
+          cx += d.position.x;
+          cy += d.position.y;
+        }
+        cx /= group.dancers.length;
+        cy /= group.dancers.length;
+        let maxR = 46;
+        for (const d of group.dancers) {
+          maxR = Math.max(maxR, Math.hypot(d.position.x - cx, d.position.y - cy) + 12);
+        }
+        ctx.strokeStyle = `hsla(${(t * 0.15) % 360}, 90%, 72%, ${0.55 + pulse * 0.25})`;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([10, 6]);
+        ctx.lineDashOffset = t * 0.05;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy + 2, maxR, maxR * 0.62, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if (isWave) {
+        ctx.strokeStyle = `rgba(116, 218, 255, ${0.5 + pulse * 0.35})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        group.dancers.forEach((d, idx) => {
+          const wy = d.position.y + 2 + Math.sin(t * 0.012 - idx * 0.9) * 8;
+          if (idx === 0) ctx.moveTo(d.position.x, wy);
+          else ctx.lineTo(d.position.x, wy);
+        });
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
   private drawPlayer(
     ctx: CanvasRenderingContext2D,
     entity: RenderableEntity,
@@ -1827,8 +2053,207 @@ export class Renderer {
           ? 3
           : -2
       : 0;
-    const px = Math.round(entity.position.x + stunShakeX + throwLungeX);
-    const py = Math.round(entity.position.y + throwLungeY);
+
+    // Procedural animation transforms for funny dances, clapping, jumping, couple & group dances
+    const now = Date.now();
+    let animOffsetX = 0;
+    let animOffsetY = 0;
+    let animRotate = 0;
+    let animScaleX = 1;
+    let animScaleY = 1;
+    let overrideRow: number | null = null;
+    let showWings = false;
+    let showClapPulse = 0;
+    let showDiscoGlow = false;
+    let showWaveSpark = false;
+    let wingAngle = 0;
+
+    if (bubble && bubble.expiresAt > now) {
+      const t = Math.max(0, now - bubble.startedAt);
+      const groupIdx = bubble.groupIndex ?? 0;
+      const groupSize = Math.max(1, bubble.groupSize ?? 1);
+
+      switch (bubble.emote) {
+        case 'dance_wiggle': {
+          // 4s silly hip-wiggle & shimmy
+          const sway = Math.sin(t * 0.017);
+          const bounce = Math.sin(t * 0.034);
+          animOffsetX = sway * 8;
+          animOffsetY = -Math.abs(sway) * 4;
+          animRotate = sway * 0.24;
+          animScaleX = 1 + bounce * 0.14;
+          animScaleY = 1 - bounce * 0.11;
+          break;
+        }
+        case 'dance_chicken': {
+          // 5s hilarious chicken dance: flap -> wiggle -> hop -> kick
+          const phase = t % 1250;
+          showWings = true;
+          if (phase < 550) {
+            wingAngle = Math.sin(t * 0.045) * 0.9;
+            animOffsetY = -Math.abs(Math.sin(t * 0.02)) * 9;
+            animRotate = Math.sin(t * 0.022) * 0.1;
+          } else if (phase < 950) {
+            wingAngle = 0.25;
+            animOffsetX = Math.sin(t * 0.032) * 7;
+            animRotate = Math.sin(t * 0.032) * 0.28;
+            animScaleX = 1.1;
+            animScaleY = 0.92;
+          } else {
+            wingAngle = -0.6;
+            const hop = Math.sin(((phase - 950) / 300) * Math.PI);
+            animOffsetY = -hop * 14;
+            animScaleY = 1 + hop * 0.12;
+            animScaleX = 1 - hop * 0.08;
+            overrideRow = Math.floor(t / 110) % 4;
+          }
+          break;
+        }
+        case 'dance_disco': {
+          // 10s epic disco fever groove
+          showDiscoGlow = true;
+          const move = Math.floor(t / 2500) % 4;
+          if (move === 0) {
+            // Point & lean
+            const beat = Math.sin(t * 0.012);
+            animRotate = beat * 0.26;
+            animOffsetY = -Math.abs(beat) * 7;
+            animScaleX = 1 + Math.cos(t * 0.024) * 0.08;
+          } else if (move === 1) {
+            // Moonwalk glide
+            animOffsetX = Math.sin(t * 0.0065) * 14;
+            animRotate = -Math.cos(t * 0.0065) * 0.18;
+            animOffsetY = -Math.abs(Math.sin(t * 0.018)) * 5;
+          } else if (move === 2) {
+            // Disco spin-hop
+            overrideRow = Math.floor(t / 140) % 4;
+            animOffsetY = -Math.abs(Math.sin(t * 0.016)) * 12;
+            animScaleX = 0.92 + Math.abs(Math.cos(t * 0.016)) * 0.18;
+          } else {
+            // Double-time groove
+            const beat = Math.sin(t * 0.026);
+            animOffsetX = Math.sin(t * 0.013) * 6;
+            animOffsetY = -Math.abs(beat) * 8;
+            animRotate = beat * 0.2;
+            animScaleX = 1 + beat * 0.1;
+            animScaleY = 1 - beat * 0.08;
+          }
+          break;
+        }
+        case 'clap': {
+          // 6s energetic clapping with beat rings
+          const beatPeriod = 380;
+          const beatPhase = (t % beatPeriod) / beatPeriod;
+          const impact = beatPhase < 0.28 ? 1 - beatPhase / 0.28 : 0;
+          showClapPulse = impact;
+          animOffsetY = -Math.abs(Math.sin((t / beatPeriod) * Math.PI)) * 5;
+          animScaleX = 1 + impact * 0.1;
+          animScaleY = 1 - impact * 0.08;
+          break;
+        }
+        case 'jump': {
+          // 5s high joyful jumps with gravity arc & squash-stretch
+          const cycle = 625;
+          const u = (t % cycle) / cycle;
+          if (u < 0.14) {
+            // Crouch anticipation
+            const c = u / 0.14;
+            animScaleX = 1 + c * 0.22;
+            animScaleY = 1 - c * 0.2;
+            animOffsetY = c * 2;
+          } else if (u < 0.82) {
+            // Airborne parabola
+            const air = (u - 0.14) / 0.68;
+            const height = 4 * air * (1 - air);
+            animOffsetY = -height * 30;
+            const stretch = Math.abs(air - 0.5) * 2;
+            animScaleY = 1 + stretch * 0.14;
+            animScaleX = 1 - stretch * 0.1;
+          } else {
+            // Landing squash
+            const land = 1 - (u - 0.82) / 0.18;
+            animScaleX = 1 + land * 0.24;
+            animScaleY = 1 - land * 0.18;
+            animOffsetY = land * 2;
+          }
+          break;
+        }
+        case 'couple_waltz': {
+          const sign = groupIdx % 2 === 0 ? 1 : -1;
+          const angle = t * 0.0055;
+          animOffsetX = Math.sin(angle) * 10 * sign;
+          animOffsetY = -Math.abs(Math.sin(angle * 2)) * 6 + Math.cos(angle) * 3 * sign;
+          animRotate = Math.sin(angle) * 0.16 * sign;
+          break;
+        }
+        case 'couple_twirl': {
+          const sign = groupIdx % 2 === 0 ? 1 : -1;
+          const spinCycle = t % 1500;
+          if (spinCycle > 750) {
+            overrideRow = Math.floor(t / 120) % 4;
+            animScaleX = 0.88 + Math.abs(Math.sin(t * 0.024)) * 0.22;
+          }
+          animOffsetX = Math.cos(t * 0.007) * 9 * sign;
+          animOffsetY = -Math.abs(Math.sin(t * 0.011)) * 11;
+          animRotate = Math.sin(t * 0.0085) * 0.26 * sign;
+          break;
+        }
+        case 'group_conga': {
+          // Classic step-step-step-KICK staggered across the line!
+          const shifted = t + groupIdx * 170;
+          const step = Math.floor(shifted / 320) % 4;
+          const sub = (shifted % 320) / 320;
+          const hop = Math.sin(sub * Math.PI);
+          if (step === 3) {
+            const kickDir = groupIdx % 2 === 0 ? 1 : -1;
+            animOffsetX = kickDir * hop * 11;
+            animOffsetY = -hop * 12;
+            animRotate = kickDir * hop * 0.28;
+          } else {
+            animOffsetX = (step % 2 === 0 ? -1 : 1) * hop * 4;
+            animOffsetY = -hop * 5;
+            animRotate = (step % 2 === 0 ? -1 : 1) * hop * 0.08;
+          }
+          break;
+        }
+        case 'group_circle': {
+          const phaseOffset = (groupIdx / groupSize) * Math.PI * 2;
+          const orbit = t * 0.006 + phaseOffset;
+          animOffsetX = Math.cos(orbit) * 7;
+          animOffsetY = Math.sin(orbit) * 3 - Math.abs(Math.sin(t * 0.014 + groupIdx * 0.8)) * 9;
+          animRotate = Math.sin(t * 0.012 + groupIdx) * 0.16;
+          if (Math.floor(t / 1200) % 2 === 1) {
+            overrideRow = Math.floor(t / 160 + groupIdx) % 4;
+          }
+          break;
+        }
+        case 'group_wave': {
+          const wavePeriod = 1400;
+          const myCenter = (groupIdx / Math.max(1, groupSize)) * 0.65;
+          const p = (t % wavePeriod) / wavePeriod;
+          let delta = Math.abs(p - myCenter);
+          if (delta > 0.5) delta = 1 - delta;
+          if (delta < 0.2) {
+            const peak = 1 - delta / 0.2;
+            animOffsetY = -peak * 26;
+            animScaleY = 1 + peak * 0.16;
+            animScaleX = 1 - peak * 0.08;
+            showWaveSpark = true;
+          } else {
+            animOffsetY = -Math.abs(Math.sin(t * 0.008)) * 3;
+            animRotate = Math.sin(t * 0.008 + groupIdx) * 0.08;
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    }
+
+    const baseX = Math.round(entity.position.x + stunShakeX + throwLungeX);
+    const baseY = Math.round(entity.position.y + throwLungeY);
+    const px = Math.round(baseX + animOffsetX);
+    const py = Math.round(baseY + animOffsetY);
     const isAway = entity.connectionStatus !== 'connected';
 
     ctx.save();
@@ -1836,25 +2261,85 @@ export class Renderer {
       ctx.globalAlpha = 0.52;
     }
 
-    ctx.fillStyle = 'rgba(24, 12, 6, 0.38)';
+    // Dynamic shadow shrinks and fades slightly while jumping or hopping high
+    const liftRatio = Math.max(0, Math.min(1, -animOffsetY / 30));
+    const shadowRx = Math.max(6.5, 13 * (1 - liftRatio * 0.45));
+    const shadowRy = Math.max(3, 6 * (1 - liftRatio * 0.45));
+    ctx.fillStyle = `rgba(24, 12, 6, ${(0.38 * (1 - liftRatio * 0.45)).toFixed(3)})`;
     ctx.beginPath();
-    ctx.ellipse(px, py + 2, 13, 6, 0, 0, Math.PI * 2);
+    ctx.ellipse(px, baseY + 2, shadowRx, shadowRy, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    // Disco floor spotlight ring under the disco dancer
+    if (showDiscoGlow) {
+      const hue = (elapsedMs * 0.25) % 360;
+      ctx.save();
+      ctx.strokeStyle = `hsla(${hue}, 95%, 68%, 0.85)`;
+      ctx.fillStyle = `hsla(${(hue + 60) % 360}, 95%, 65%, 0.22)`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.ellipse(px, baseY + 2, 22, 11, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
 
     if (entity.isLocal && !isAway) {
       ctx.strokeStyle = 'rgba(255, 224, 130, 0.65)';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.ellipse(px, py + 2, 16, 8, 0, 0, Math.PI * 2);
+      ctx.ellipse(px, baseY + 2, 16, 8, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
 
     const sheet = this.assets.getCharacterSheet(entity.color, entity.role);
-    const row = FACING_TO_ROW[entity.facing];
+    const row = overrideRow !== null ? overrideRow : FACING_TO_ROW[entity.facing];
     const col = Math.max(0, Math.min(sheet.cols - 1, entity.frameIndex));
 
     const drawX = Math.round(px - SPRITE_WIDTH * 0.5);
     const drawY = Math.round(py - SPRITE_HEIGHT + 6);
+
+    // Apply pivot-at-feet rotation & squash/stretch for lively cartoon dance physics
+    ctx.save();
+    if (animRotate !== 0 || animScaleX !== 1 || animScaleY !== 1) {
+      ctx.translate(px, py);
+      if (animRotate !== 0) ctx.rotate(animRotate);
+      if (animScaleX !== 1 || animScaleY !== 1) ctx.scale(animScaleX, animScaleY);
+      ctx.translate(-px, -py);
+    }
+
+    // Silly flapping chicken wings
+    if (showWings) {
+      ctx.save();
+      ctx.fillStyle = '#ffe082';
+      ctx.strokeStyle = '#754e16';
+      ctx.lineWidth = 1.5;
+      // Left wing
+      ctx.save();
+      ctx.translate(px - 10, drawY + 24);
+      ctx.rotate(-0.45 + wingAngle);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(-11, -3);
+      ctx.lineTo(-8, 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      // Right wing
+      ctx.save();
+      ctx.translate(px + 10, drawY + 24);
+      ctx.rotate(0.45 - wingAngle);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(11, -3);
+      ctx.lineTo(8, 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      ctx.restore();
+    }
 
     ctx.drawImage(
       sheet.source,
@@ -1903,6 +2388,8 @@ export class Renderer {
       ctx.fillRect(px + 11, drawY + 23, 10, 2);
     }
 
+    ctx.restore();
+
     if (entity.isCakeFed) {
       const floatY = Math.round(Math.sin(elapsedMs * 0.008) * 3);
       ctx.fillStyle = '#ff6b81';
@@ -1921,21 +2408,85 @@ export class Renderer {
     ctx.restore();
 
     const drawOverlay = (targetCtx: CanvasRenderingContext2D) => {
+      // Rhythmic clap burst rays
+      if (showClapPulse > 0.05) {
+        targetCtx.save();
+        targetCtx.strokeStyle = `rgba(255, 232, 138, ${showClapPulse})`;
+        targetCtx.lineWidth = 2;
+        const rInner = 11 + (1 - showClapPulse) * 4;
+        const rOuter = 17 + (1 - showClapPulse) * 7;
+        for (const a of [-0.45, 0, 0.45, Math.PI - 0.45, Math.PI, Math.PI + 0.45]) {
+          targetCtx.beginPath();
+          targetCtx.moveTo(px + Math.cos(a) * rInner, drawY + 24 + Math.sin(a) * rInner);
+          targetCtx.lineTo(px + Math.cos(a) * rOuter, drawY + 24 + Math.sin(a) * rOuter);
+          targetCtx.stroke();
+        }
+        targetCtx.restore();
+      }
+
+      // Party Wave peak starburst
+      if (showWaveSpark) {
+        targetCtx.save();
+        targetCtx.font = '12px system-ui, sans-serif';
+        targetCtx.textAlign = 'center';
+        targetCtx.fillText('✨', px + 14, drawY + 4);
+        targetCtx.fillText('✨', px - 14, drawY + 4);
+        targetCtx.restore();
+      }
+
       this.drawNameTag(targetCtx, px, drawY - 4, entity, isAway);
 
-      if (bubble) {
-        const floatY = drawY - 36 + Math.round(Math.sin(elapsedMs * 0.008) * 2);
-        targetCtx.save();
-        targetCtx.fillStyle = 'rgba(38, 24, 18, 0.92)';
-        targetCtx.fillRect(px - 13, floatY - 12, 26, 22);
-        targetCtx.strokeStyle = 'rgba(242, 193, 78, 0.85)';
-        targetCtx.lineWidth = 1;
-        targetCtx.strokeRect(px - 12.5, floatY - 11.5, 25, 21);
-        targetCtx.font = '14px system-ui, sans-serif';
-        targetCtx.textAlign = 'center';
-        targetCtx.textBaseline = 'middle';
-        targetCtx.fillText(EMOTE_META[bubble.emote].symbol, px, floatY - 1);
-        targetCtx.restore();
+      if (bubble && bubble.expiresAt > now) {
+        const meta = EMOTE_META[bubble.emote];
+        const isTimed = meta.category !== 'quick';
+        const popKey = `${entity.id}:${bubble.startedAt}`;
+        const lastPopAt = this.emojiPopTimers.get(popKey);
+        const intervalMs = isTimed ? 520 : 230;
+        if (lastPopAt === undefined) {
+          // Instant initial burst of small emojis popping out from the character
+          this.spawnEmojiPop(px, drawY + 12, meta.symbol, isTimed ? 2 : 3);
+          this.emojiPopTimers.set(popKey, now);
+          if (this.emojiPopTimers.size > 40) {
+            const firstKey = this.emojiPopTimers.keys().next().value;
+            if (firstKey !== undefined) this.emojiPopTimers.delete(firstKey);
+          }
+        } else if (now - lastPopAt >= intervalMs) {
+          const burstCount = !isTimed && Math.random() > 0.55 ? 2 : 1;
+          this.spawnEmojiPop(px, drawY + 12, meta.symbol, burstCount);
+          this.emojiPopTimers.set(popKey, now);
+        }
+
+        // Quick emojis use purely the popping floating emojis (no static box above head).
+        // Timed dances/actions keep a compact countdown badge so players can see remaining time.
+        if (isTimed) {
+          const remainingSec = Math.max(1, Math.ceil((bubble.expiresAt - now) / 1000));
+          const floatY = drawY - 34 + Math.round(Math.sin(elapsedMs * 0.008) * 1.5);
+          const boxW = 42;
+          targetCtx.save();
+          targetCtx.fillStyle =
+            meta.category === 'couple'
+              ? 'rgba(66, 22, 46, 0.88)'
+              : meta.category === 'group'
+                ? 'rgba(18, 42, 58, 0.88)'
+                : 'rgba(38, 24, 18, 0.85)';
+          targetCtx.fillRect(px - boxW * 0.5, floatY - 10, boxW, 18);
+          targetCtx.strokeStyle =
+            meta.category === 'couple'
+              ? 'rgba(255, 148, 194, 0.85)'
+              : meta.category === 'group'
+                ? 'rgba(116, 218, 255, 0.85)'
+                : 'rgba(242, 193, 78, 0.78)';
+          targetCtx.lineWidth = 1;
+          targetCtx.strokeRect(px - boxW * 0.5 + 0.5, floatY - 9.5, boxW - 1, 17);
+          targetCtx.textAlign = 'center';
+          targetCtx.textBaseline = 'middle';
+          targetCtx.font = '11px system-ui, sans-serif';
+          targetCtx.fillText(meta.symbol, px - 9, floatY - 1);
+          targetCtx.font = '700 9.5px "DM Sans", system-ui, sans-serif';
+          targetCtx.fillStyle = '#fff5db';
+          targetCtx.fillText(`${remainingSec}s`, px + 9, floatY - 0.5);
+          targetCtx.restore();
+        }
       }
     };
 
@@ -2264,6 +2815,8 @@ export class Renderer {
       this.particlePool[i].active = false;
     }
     this.floatingTexts.length = 0;
+    this.emojiPops.length = 0;
+    this.emojiPopTimers.clear();
     this.tvImageCache.clear();
     this.assets.clear();
   }

@@ -205,16 +205,122 @@ export function getTvMediaById(imageId: string): TvMediaItem | undefined {
   return TV_MEDIA_ITEMS.find((item) => item.id === imageId);
 }
 
-export const PARTY_EMOTES = ['wave', 'cheer', 'heart', 'laugh', 'party', 'cake'] as const;
+export const INTERACTION_RANGE_COUPLE_DANCE = 240;
+export const INTERACTION_RANGE_GROUP_DANCE = 280;
+
+export const PARTY_EMOTES = [
+  'wave',
+  'cheer',
+  'heart',
+  'laugh',
+  'party',
+  'cake',
+  'dance_wiggle',
+  'dance_chicken',
+  'dance_disco',
+  'clap',
+  'jump',
+  'couple_waltz',
+  'couple_twirl',
+  'group_conga',
+  'group_circle',
+  'group_wave',
+] as const;
 export type PartyEmote = (typeof PARTY_EMOTES)[number];
 
-export const EMOTE_META: Record<PartyEmote, { label: string; symbol: string }> = {
-  wave: { label: 'Wave', symbol: '👋' },
-  cheer: { label: 'Cheer', symbol: '🙌' },
-  heart: { label: 'Heart', symbol: '❤️' },
-  laugh: { label: 'Laugh', symbol: '😄' },
-  party: { label: 'Party', symbol: '🎉' },
-  cake: { label: 'Cake', symbol: '🍰' },
+export type EmoteCategory = 'quick' | 'dance' | 'action' | 'couple' | 'group';
+
+export interface EmoteMeta {
+  label: string;
+  shortLabel: string;
+  symbol: string;
+  category: EmoteCategory;
+  durationMs: number;
+  maxParticipants?: number;
+}
+
+export const EMOTE_META: Record<PartyEmote, EmoteMeta> = {
+  wave: { label: 'Wave', shortLabel: 'Wave', symbol: '👋', category: 'quick', durationMs: 3000 },
+  cheer: { label: 'Cheer', shortLabel: 'Cheer', symbol: '🙌', category: 'quick', durationMs: 3000 },
+  heart: { label: 'Heart', shortLabel: 'Heart', symbol: '❤️', category: 'quick', durationMs: 3000 },
+  laugh: { label: 'Laugh', shortLabel: 'Laugh', symbol: '😄', category: 'quick', durationMs: 3000 },
+  party: { label: 'Party', shortLabel: 'Party', symbol: '🎉', category: 'quick', durationMs: 3000 },
+  cake: { label: 'Cake', shortLabel: 'Cake', symbol: '🍰', category: 'quick', durationMs: 3000 },
+  dance_wiggle: {
+    label: 'Wiggle Dance',
+    shortLabel: 'Wiggle',
+    symbol: '🕺',
+    category: 'dance',
+    durationMs: 4000,
+  },
+  dance_chicken: {
+    label: 'Chicken Dance',
+    shortLabel: 'Chicken',
+    symbol: '🐔',
+    category: 'dance',
+    durationMs: 5000,
+  },
+  dance_disco: {
+    label: 'Disco Fever',
+    shortLabel: 'Disco',
+    symbol: '🪩',
+    category: 'dance',
+    durationMs: 10000,
+  },
+  clap: {
+    label: 'Clapping',
+    shortLabel: 'Clap',
+    symbol: '👏',
+    category: 'action',
+    durationMs: 6000,
+  },
+  jump: {
+    label: 'Jump Around',
+    shortLabel: 'Jump',
+    symbol: '🦘',
+    category: 'action',
+    durationMs: 5000,
+  },
+  couple_waltz: {
+    label: 'Couple Waltz',
+    shortLabel: 'Waltz',
+    symbol: '💃',
+    category: 'couple',
+    durationMs: 8000,
+    maxParticipants: 2,
+  },
+  couple_twirl: {
+    label: 'Couple Twirl',
+    shortLabel: 'Twirl',
+    symbol: '💞',
+    category: 'couple',
+    durationMs: 8000,
+    maxParticipants: 2,
+  },
+  group_conga: {
+    label: 'Conga Line',
+    shortLabel: 'Conga',
+    symbol: '🚂',
+    category: 'group',
+    durationMs: 10000,
+    maxParticipants: 4,
+  },
+  group_circle: {
+    label: 'Circle Dance',
+    shortLabel: 'Circle',
+    symbol: '⭕',
+    category: 'group',
+    durationMs: 10000,
+    maxParticipants: 4,
+  },
+  group_wave: {
+    label: 'Party Wave',
+    shortLabel: 'Wave',
+    symbol: '🌊',
+    category: 'group',
+    durationMs: 8000,
+    maxParticipants: 4,
+  },
 };
 
 export const BALLOON_PALETTE = [

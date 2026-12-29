@@ -4,6 +4,7 @@ import {
   CAKE_KNOCKBACK_MAX_VELOCITY,
   CAKE_SLICE_COUNT,
   CAKE_STUN_DURATION_MS,
+  COOLDOWN_EMOTE_MS,
   COOLDOWN_THROW_MS,
   DJ_TRACKS,
   EFFECT_CAKE_FED,
@@ -626,5 +627,66 @@ describe('Birthday Party Room v0.2/v0.3/v1.0 gameplay systems', () => {
     ).toBe(false);
 
     expect(ambianceEvents.length).toBe(7);
+  });
+
+  it('broadcasts timed dance/clap/jump emotes and coordinates couple (2) & group (3+) dances', () => {
+    let clock = 5_000_000;
+    const manager = createManager({ now: () => clock });
+    const bb = manager.createRoom('s-bb', 'Kunnu', 'birthday_boy');
+    if (!bb.ok) throw new Error('create failed');
+    const code = bb.data.roomCode;
+    const f1 = manager.joinRoom('s-f1', code, 'Sam', 'friend');
+    const f2 = manager.joinRoom('s-f2', code, 'Maya', 'friend');
+    if (!f1.ok || !f2.ok) throw new Error('join failed');
+
+    // Solo timed emotes return exact requested durations
+    const wiggle = manager.sendEmote('s-bb', 'dance_wiggle');
+    expect(wiggle.ok && wiggle.data.durationMs).toBe(4000);
+    clock += COOLDOWN_EMOTE_MS + 50;
+    const chicken = manager.sendEmote('s-bb', 'dance_chicken');
+    expect(chicken.ok && chicken.data.durationMs).toBe(5000);
+    clock += COOLDOWN_EMOTE_MS + 50;
+    const disco = manager.sendEmote('s-bb', 'dance_disco');
+    expect(disco.ok && disco.data.durationMs).toBe(10000);
+    clock += COOLDOWN_EMOTE_MS + 50;
+    const clap = manager.sendEmote('s-bb', 'clap');
+    expect(clap.ok && clap.data.durationMs).toBe(6000);
+    clock += COOLDOWN_EMOTE_MS + 50;
+    const jump = manager.sendEmote('s-bb', 'jump');
+    expect(jump.ok && jump.data.durationMs).toBe(5000);
+
+    // Couple dance pairs initiator + nearest player, rejects 3rd joining same full group
+    placePlayer(manager, code, bb.data.playerId, 600, 600);
+    placePlayer(manager, code, f1.data.playerId, 680, 600);
+    placePlayer(manager, code, f2.data.playerId, 1200, 600);
+    clock += COOLDOWN_EMOTE_MS + 50;
+    const waltz = manager.sendEmote('s-bb', 'couple_waltz');
+    expect(waltz.ok).toBe(true);
+    if (!waltz.ok) return;
+    expect(waltz.data.participantIds).toEqual([bb.data.playerId, f1.data.playerId]);
+    expect(waltz.data.groupId).toBeTruthy();
+
+    clock += COOLDOWN_EMOTE_MS + 50;
+    const thirdJoin = manager.sendEmote('s-f2', 'couple_waltz', undefined, waltz.data.groupId);
+    expect(thirdJoin.ok).toBe(false);
+
+    // Group dance auto-includes nearby player and allows distant player to join by groupId
+    clock += COOLDOWN_EMOTE_MS + 50;
+    const conga = manager.sendEmote('s-bb', 'group_conga');
+    expect(conga.ok).toBe(true);
+    if (!conga.ok) return;
+    expect(conga.data.durationMs).toBe(10000);
+    expect(conga.data.participantIds).toEqual([bb.data.playerId, f1.data.playerId]);
+
+    clock += COOLDOWN_EMOTE_MS + 50;
+    const f2Join = manager.sendEmote('s-f2', 'group_conga', undefined, conga.data.groupId);
+    expect(f2Join.ok).toBe(true);
+    if (f2Join.ok) {
+      expect(f2Join.data.participantIds).toEqual([
+        bb.data.playerId,
+        f1.data.playerId,
+        f2.data.playerId,
+      ]);
+    }
   });
 });

@@ -10,9 +10,12 @@ import {
   COOLDOWN_THROW_MS,
   COOLDOWN_AMBIANCE_MS,
   COOLDOWN_TV_MS,
+  EMOTE_META,
   FRIEND_COLORS,
   INPUT_BUFFER_MAX_PER_TICK,
   INTERACTION_RANGE_BALLOON,
+  INTERACTION_RANGE_COUPLE_DANCE,
+  INTERACTION_RANGE_GROUP_DANCE,
   INTERACTION_RANGE_PLAYER,
   MAIN_ROOM_CODE,
   MAX_FRIENDS_PER_ROOM,
@@ -86,10 +89,21 @@ interface PlayerSessionRecord {
   tokenHash: Buffer;
 }
 
+interface ActiveDanceGroup {
+  id: string;
+  emote: PartyEmote;
+  initiatorId: string;
+  participantIds: string[];
+  startedAt: number;
+  expiresAt: number;
+  maxParticipants: number;
+}
+
 interface ManagedRoom extends Room {
   dirty: boolean;
   inputQueues: Map<string, PendingInputState>;
   disconnectTimers: Map<string, ReturnType<typeof setTimeout>>;
+  activeDanceGroups: Map<string, ActiveDanceGroup>;
   interaction: InteractionSystem;
   dj: DjSystem;
   tv: TvSystem;
@@ -399,6 +413,7 @@ export class RoomManager {
       dirty: true,
       inputQueues: new Map(),
       disconnectTimers: new Map(),
+      activeDanceGroups: new Map(),
       interaction: new InteractionSystem(),
       dj: new DjSystem(),
       tv: new TvSystem(this.now()),
@@ -1475,6 +1490,7 @@ export class RoomManager {
     socketId: string,
     emote: PartyEmote,
     eventId?: string,
+    joinGroupId?: string,
   ): RoomActionResult<EmoteBroadcastEvent> {
     const ctx = this.resolveActiveActor(socketId, { allowWhenPaused: true });
     if (!ctx.ok) return ctx;
@@ -1491,11 +1507,119 @@ export class RoomManager {
     room.interaction.markCooldown(player.id, 'emote', now);
     room.interaction.recordEventId(eventId);
 
+    // Prune expired dance groups
+    for (const [id, group] of room.activeDanceGroups) {
+      if (group.expiresAt <= now) {
+        room.activeDanceGroups.delete(id);
+      }
+    }
+
+    const meta = EMOTE_META[emote];
+    const isMultiPlayerDance = meta.category === 'couple' || meta.category === 'group';
+
+    if (!isMultiPlayerDance) {
+      // Remove player from any active dance group they were previously part of
+      for (const [id, group] of room.activeDanceGroups) {
+        if (group.participantIds.includes(player.id)) {
+          group.participantIds = group.participantIds.filter((pid) => pid !== player.id);
+          if (group.participantIds.length === 0) {
+            room.activeDanceGroups.delete(id);
+          }
+        }
+      }
+
+      const event: EmoteBroadcastEvent = {
+        roomCode: room.code,
+        playerId: player.id,
+        playerName: player.name,
+        emote,
+        durationMs: meta.durationMs,
+        timestamp: now,
+      };
+      this.options.onEmote?.(room.code, event);
+      return { ok: true, data: event };
+    }
+
+    // Joining an existing couple/group dance
+    if (joinGroupId) {
+      const existing = room.activeDanceGroups.get(joinGroupId);
+      if (!existing || existing.expiresAt <= now) {
+        return { ok: false, error: { code: 'NOT_FOUND', message: 'That dance already ended.' } };
+      }
+      if (!existing.participantIds.includes(player.id)) {
+        if (existing.participantIds.length >= existing.maxParticipants) {
+          return { ok: false, error: { code: 'ALREADY_DONE', message: 'That dance is already full.' } };
+        }
+        // Detach player from any other active group first
+        for (const [id, group] of room.activeDanceGroups) {
+          if (id !== existing.id && group.participantIds.includes(player.id)) {
+            group.participantIds = group.participantIds.filter((pid) => pid !== player.id);
+            if (group.participantIds.length === 0) {
+              room.activeDanceGroups.delete(id);
+            }
+          }
+        }
+        existing.participantIds.push(player.id);
+      }
+      const event: EmoteBroadcastEvent = {
+        roomCode: room.code,
+        playerId: player.id,
+        playerName: player.name,
+        emote: existing.emote,
+        durationMs: Math.max(1500, existing.expiresAt - now),
+        groupId: existing.id,
+        participantIds: [...existing.participantIds],
+        timestamp: now,
+      };
+      this.options.onEmote?.(room.code, event);
+      return { ok: true, data: event };
+    }
+
+    // Starting a new couple or group dance — auto-include eligible nearby players
+    const maxParticipants = meta.maxParticipants ?? (meta.category === 'couple' ? 2 : 4);
+    const joinRange =
+      meta.category === 'couple' ? INTERACTION_RANGE_COUPLE_DANCE : INTERACTION_RANGE_GROUP_DANCE;
+
+    const nearby = Array.from(room.players.values())
+      .filter((other) => other.id !== player.id && other.connectionStatus === 'connected')
+      .map((other) => ({
+        player: other,
+        dist: Math.hypot(other.position.x - player.position.x, other.position.y - player.position.y),
+      }))
+      .filter((entry) => entry.dist <= joinRange)
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, maxParticipants - 1)
+      .map((entry) => entry.player.id);
+
+    const participantIds = [player.id, ...nearby];
+
+    // Detach all new participants from any prior dance group
+    for (const [id, group] of room.activeDanceGroups) {
+      group.participantIds = group.participantIds.filter((pid) => !participantIds.includes(pid));
+      if (group.participantIds.length === 0) {
+        room.activeDanceGroups.delete(id);
+      }
+    }
+
+    const groupId = `dnc_${crypto.randomBytes(4).toString('hex')}`;
+    room.activeDanceGroups.set(groupId, {
+      id: groupId,
+      emote,
+      initiatorId: player.id,
+      participantIds: [...participantIds],
+      startedAt: now,
+      expiresAt: now + meta.durationMs,
+      maxParticipants,
+    });
+
     const event: EmoteBroadcastEvent = {
       roomCode: room.code,
       playerId: player.id,
       playerName: player.name,
       emote,
+      durationMs: meta.durationMs,
+      groupId,
+      participantIds,
       timestamp: now,
     };
     this.options.onEmote?.(room.code, event);

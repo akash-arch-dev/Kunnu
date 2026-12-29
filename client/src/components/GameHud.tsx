@@ -18,14 +18,13 @@ import {
 import {
   BALLOON_COUNT,
   CAKE_SLICE_COUNT,
-  EMOTE_META,
-  PARTY_EMOTES,
   getHeldSliceId,
   hasGoldenKey,
   type PartyEmote,
   type RoomSnapshot,
 } from '@shared/index.ts';
 import type { NetworkConnectionState } from '../game/NetworkClient.ts';
+import { EmotePicker } from './EmotePicker.tsx';
 
 interface GameHeaderProps {
   snapshot: RoomSnapshot;
@@ -194,25 +193,14 @@ export function GameHeader({
             <Smile className="h-4 w-4" aria-hidden="true" />
           </button>
           {emoteOpen && (
-            <div
-              className="rpg-panel absolute top-10 right-0 z-30 flex items-center gap-1 rounded-lg border border-[#8f6142] bg-[#241610] p-1.5"
-              role="group"
-              aria-label="Quick emotes"
-            >
-              {PARTY_EMOTES.map((emote) => (
-                <button
-                  key={emote}
-                  type="button"
-                  title={EMOTE_META[emote].label}
-                  onClick={() => {
-                    onSendEmote(emote);
-                    setEmoteOpen(false);
-                  }}
-                  className="flex h-9 w-9 items-center justify-center rounded-md bg-[#332118] text-lg hover:bg-[#4c3021]"
-                >
-                  <span aria-hidden="true">{EMOTE_META[emote].symbol}</span>
-                </button>
-              ))}
+            <div className="absolute top-10 right-0 z-30">
+              <EmotePicker
+                testIdPrefix="desktop-emote"
+                onSelect={(emote) => {
+                  onSendEmote(emote);
+                  setEmoteOpen(false);
+                }}
+              />
             </div>
           )}
         </div>

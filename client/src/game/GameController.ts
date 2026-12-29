@@ -1,4 +1,5 @@
 import {
+  EMOTE_META,
   PARTY_ROOM_WORLD,
   PARTY_ZONES,
   WORLD_HEIGHT,
@@ -36,6 +37,15 @@ import {
   type NetworkConnectionState,
 } from './index.ts';
 
+export interface JoinableDanceInvite {
+  groupId: string;
+  emote: PartyEmote;
+  hostName: string;
+  currentCount: number;
+  maxCount: number;
+  expiresAt: number;
+}
+
 export interface GameControllerCallbacks {
   onConnectionChange: (state: NetworkConnectionState) => void;
   onLobbyStatus: (status: LobbyStatus) => void;
@@ -53,6 +63,7 @@ export interface GameControllerCallbacks {
   onAutoplayBlockedChange: (blocked: boolean) => void;
   onAudioErrorChange: (error: string | null) => void;
   onAudioSettingsChange: (settings: AudioSettings) => void;
+  onJoinableDanceChange?: (invite: JoinableDanceInvite | null) => void;
 }
 
 /**
@@ -84,6 +95,8 @@ export class GameController {
   private localPlayerId: string | null = null;
   private localRole: PlayerRole | null = null;
   private emotes: ActiveEmoteBubble[] = [];
+  private danceInvites = new Map<string, JoinableDanceInvite & { participantIds: string[] }>();
+  private lastJoinableKey = '';
   private cakeUnlockAnimUntil = 0;
   private cakeCutAnimUntil = 0;
   private finaleUntil = 0;
@@ -302,12 +315,97 @@ export class GameController {
         this.callbacks.onGiftRevealed(event);
       },
       onEmote: (event) => {
-        this.emotes = this.emotes.filter((e) => e.playerId !== event.playerId);
-        this.emotes.push({
-          playerId: event.playerId,
-          emote: event.emote,
-          expiresAt: Date.now() + 2600,
-        });
+        const now = Date.now();
+        const meta = EMOTE_META[event.emote];
+        const durationMs = event.durationMs ?? meta.durationMs;
+        const expiresAt = now + durationMs;
+
+        if (event.groupId && event.participantIds && event.participantIds.length > 0) {
+          const participants = event.participantIds;
+          const existingGroup = this.emotes.find((e) => e.groupId === event.groupId && e.expiresAt > now);
+          const startedAt = existingGroup ? existingGroup.startedAt : now;
+          const groupExpiresAt = existingGroup ? Math.max(existingGroup.expiresAt, expiresAt) : expiresAt;
+          const participantSet = new Set(participants);
+          this.emotes = this.emotes.filter((e) => !participantSet.has(e.playerId));
+          participants.forEach((pid, index) => {
+            this.emotes.push({
+              playerId: pid,
+              emote: event.emote,
+              startedAt,
+              expiresAt: groupExpiresAt,
+              groupId: event.groupId,
+              participantIds: [...participants],
+              groupIndex: index,
+              groupSize: participants.length,
+            });
+          });
+
+          const maxCount = meta.maxParticipants ?? (meta.category === 'couple' ? 2 : 4);
+          this.danceInvites.set(event.groupId, {
+            groupId: event.groupId,
+            emote: event.emote,
+            hostName: this.danceInvites.get(event.groupId)?.hostName ?? event.playerName,
+            currentCount: participants.length,
+            maxCount,
+            expiresAt: groupExpiresAt,
+            participantIds: [...participants],
+          });
+
+          const actor = this.latestSnapshot?.players.find((p) => p.id === event.playerId);
+          if (actor) {
+            const colors =
+              meta.category === 'couple'
+                ? ['#ff85b3', '#ffc2d9', '#ffe082']
+                : ['#74daff', '#ffe082', '#a8ff99', '#ff9bb3'];
+            this.renderer.spawnBurst(actor.position.x, actor.position.y - 24, colors, 14, 95);
+          }
+
+          if (!existingGroup) {
+            if (event.playerId !== this.localPlayerId && !participants.includes(this.localPlayerId ?? '')) {
+              this.callbacks.onEventNotice(
+                `${event.playerName} started ${meta.label}! Tap Join Dance to hop in.`,
+              );
+            } else if (participants.length >= 2) {
+              this.callbacks.onBannerToast({
+                title: `${meta.symbol} ${meta.label}!`,
+                subtitle: `${participants.length} dancers synced together`,
+                tone: meta.category === 'couple' ? 'fun' : 'gold',
+              });
+            }
+          }
+          this.emitJoinableDance(now);
+        } else {
+          this.emotes = this.emotes.filter((e) => e.playerId !== event.playerId);
+          this.emotes.push({
+            playerId: event.playerId,
+            emote: event.emote,
+            startedAt: now,
+            expiresAt,
+          });
+          // Remove player from any cached dance invite list
+          for (const [gid, inv] of this.danceInvites) {
+            if (inv.participantIds.includes(event.playerId)) {
+              inv.participantIds = inv.participantIds.filter((pid) => pid !== event.playerId);
+              inv.currentCount = inv.participantIds.length;
+              if (inv.currentCount === 0) {
+                this.danceInvites.delete(gid);
+              }
+            }
+          }
+          if (meta.category === 'dance' || meta.category === 'action') {
+            const actor = this.latestSnapshot?.players.find((p) => p.id === event.playerId);
+            if (actor) {
+              const burstColors =
+                event.emote === 'dance_disco'
+                  ? ['#ff66cc', '#66e0ff', '#ffe066', '#b388ff']
+                  : event.emote === 'clap'
+                    ? ['#ffe082', '#fff5cc', '#f2b84b']
+                    : ['#ffe082', '#ff9bb3', '#7de0cf'];
+              this.renderer.spawnBurst(actor.position.x, actor.position.y - 20, burstColors, 10, 75);
+            }
+          }
+          this.emitJoinableDance(now);
+        }
       },
       onFinale: (event) => {
         this.finaleUntil = Date.now() + 7500;
@@ -661,9 +759,41 @@ export class GameController {
     return { ok: false, message: res.error.message };
   }
 
-  async sendEmote(emote: PartyEmote): Promise<void> {
+  async sendEmote(emote: PartyEmote, groupId?: string): Promise<void> {
     this.audio.unlock();
-    await this.network.sendEmote(emote);
+    const res = await this.network.sendEmote(emote, groupId);
+    if (!res.ok) {
+      this.callbacks.onEventNotice(res.error.message);
+    }
+  }
+
+  private emitJoinableDance(now: number): void {
+    let best: JoinableDanceInvite | null = null;
+    for (const [gid, inv] of this.danceInvites) {
+      if (inv.expiresAt <= now || inv.currentCount === 0) {
+        this.danceInvites.delete(gid);
+        continue;
+      }
+      if (
+        this.localPlayerId &&
+        !inv.participantIds.includes(this.localPlayerId) &&
+        inv.currentCount < inv.maxCount
+      ) {
+        best = {
+          groupId: inv.groupId,
+          emote: inv.emote,
+          hostName: inv.hostName,
+          currentCount: inv.currentCount,
+          maxCount: inv.maxCount,
+          expiresAt: inv.expiresAt,
+        };
+      }
+    }
+    const key = best ? `${best.groupId}:${best.currentCount}:${Math.ceil((best.expiresAt - now) / 1000)}` : '';
+    if (key !== this.lastJoinableKey) {
+      this.lastJoinableKey = key;
+      this.callbacks.onJoinableDanceChange?.(best);
+    }
   }
 
   /**
@@ -733,6 +863,9 @@ export class GameController {
     this.pausedReason = null;
     this.shouldSnapCamera = true;
     this.emotes = [];
+    this.danceInvites.clear();
+    this.lastJoinableKey = '';
+    this.callbacks.onJoinableDanceChange?.(null);
     this.finaleUntil = 0;
     this.cakeAim = null;
     this.canvasAimPointerId = null;
@@ -946,6 +1079,9 @@ export class GameController {
     const now = Date.now();
     if (this.emotes.length > 0) {
       this.emotes = this.emotes.filter((e) => e.expiresAt > now);
+    }
+    if (this.danceInvites.size > 0 || this.lastJoinableKey !== '') {
+      this.emitJoinableDance(now);
     }
 
     const entities = this.inRoom ? this.entityManager.getRenderableEntities() : [];

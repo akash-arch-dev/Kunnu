@@ -326,6 +326,7 @@ export const cakeBallSnapshotSchema = z.object({
 
 export const emoteSendPayloadSchema = z.object({
   emote: z.enum(PARTY_EMOTES),
+  groupId: z.string().min(1).max(40).optional(),
   eventId: idempotencyEventIdSchema,
 });
 
