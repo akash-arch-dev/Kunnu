@@ -2,12 +2,17 @@ import {
   CAKE_BALL_RADIUS,
   DJ_TRACKS,
   EMOTE_META,
+  FIREPLACE_WARMTH_OUTER_RADIUS,
   PLAYABLE_BOUNDS,
   PLAYER_COLLIDER_RADIUS,
   SPRITE_HEIGHT,
   SPRITE_WIDTH,
   WORLD_FURNITURE_COLLIDERS,
   clamp,
+  findSeatById,
+  getEffectiveChillIntensity,
+  getFireplaceAnchor,
+  getFireplaceWarmthAt,
   getTvMediaById,
   isRoomInCompleteDarkness,
   type AmbianceState,
@@ -16,9 +21,11 @@ import {
   type CakeFloorSplat,
   type CakeStateSnapshot,
   type DjState,
+  type FurnitureProp,
   type GiftSummary,
   type PartyEmote,
   type PlayerRole,
+  type RoomSeat,
   type TvState,
   type Vec2,
 } from '@shared/index.ts';
@@ -151,6 +158,8 @@ export class Renderer {
   private shakeStrength = 0;
   private readonly lightmapCanvas: HTMLCanvasElement | null = null;
   private readonly lightmapCtx: CanvasRenderingContext2D | null = null;
+  private readonly playerChillById = new Map<string, number>();
+  private readonly furnitureById: Map<string, FurnitureProp>;
   private darknessAlpha = 0;
   private partyLightsAlpha = 0;
   private completeDarkBlend = 0;
@@ -158,6 +167,7 @@ export class Renderer {
   constructor(world: World, camera: Camera) {
     this.world = world;
     this.camera = camera;
+    this.furnitureById = new Map(world.definition.furniture.map((prop) => [prop.id, prop]));
     this.assets = new AssetLoader((color: string, role: PlayerRole) =>
       buildCharacterSpriteSheet(color, role),
     );
@@ -579,12 +589,34 @@ export class Renderer {
 
     // Players
     const now = Date.now();
+    const activePlayerIds = new Set<string>();
+    const playerChillLerp = Math.min(1, Math.max(0.04, dtMs / 380));
     for (const entity of entities) {
+      activePlayerIds.add(entity.id);
+      const targetPlayerChill = getEffectiveChillIntensity(
+        chillIntensity,
+        entity.position,
+        fireplaceLit,
+      );
+      const prevPlayerChill = this.playerChillById.get(entity.id) ?? targetPlayerChill;
+      let playerChill = prevPlayerChill + (targetPlayerChill - prevPlayerChill) * playerChillLerp;
+      if (Math.abs(playerChill - targetPlayerChill) < 0.005) {
+        playerChill = targetPlayerChill;
+      }
+      this.playerChillById.set(entity.id, playerChill);
+
+      const warmth = getFireplaceWarmthAt(entity.position, fireplaceLit);
+      const warmingByFire = chillIntensity > 0.08 && warmth > 0.12;
+
+      const seat = entity.isSitting && entity.seatId ? findSeatById(entity.seatId) : null;
+      const seatProp = seat ? (this.furnitureById.get(seat.propId) ?? null) : null;
+      const playerSortY = seatProp ? seatProp.sortY + 2 : entity.position.y;
+
       const bubble = dynamic?.emotes.find((e) => e.playerId === entity.id && e.expiresAt > now) ?? null;
       const throwUntil = dynamic?.throwAnimByPlayer?.get(entity.id) ?? 0;
       const flashUntil = dynamic?.hitFlashByPlayer?.get(entity.id) ?? 0;
       drawQueue.push({
-        sortY: entity.position.y,
+        sortY: playerSortY,
         draw: (targetCtx) =>
           this.drawPlayer(
             targetCtx,
@@ -594,9 +626,17 @@ export class Renderer {
             throwUntil > now,
             flashUntil > now,
             postLightmapOverlays,
-            chillIntensity,
+            playerChill,
+            warmingByFire ? warmth : 0,
+            seat,
+            seatProp,
           ),
       });
+    }
+    for (const playerId of this.playerChillById.keys()) {
+      if (!activePlayerIds.has(playerId)) {
+        this.playerChillById.delete(playerId);
+      }
     }
 
     // Synchronized couple & group dance floor rings/ribbons underneath characters
@@ -655,7 +695,7 @@ export class Renderer {
       this.drawPartySpotlights(ctx, elapsedMs, dynamic?.dj ?? null, this.partyLightsAlpha);
     }
     if (chillIntensity > 0.01 || fridgeIsOpen) {
-      this.drawFridgeChillAtmosphere(ctx, elapsedMs, fridgeIsOpen, chillIntensity);
+      this.drawFridgeChillAtmosphere(ctx, elapsedMs, fridgeIsOpen, chillIntensity, fireplaceLit);
     }
 
     // Layer 5: Drifting dust motes, bunting & fairy/party lights
@@ -1969,6 +2009,7 @@ export class Renderer {
     elapsedMs: number,
     fridgeIsOpen: boolean,
     chillIntensity: number,
+    fireplaceLit: boolean,
   ): void {
     ctx.save();
     // 1. Cold mist wafting gently outward from the open fridge door
@@ -1991,18 +2032,59 @@ export class Renderer {
       }
     }
 
-    // 2. Subtle icy ambient tint + drifting pixel snowflakes once room is chilled
+    // 2. Subtle icy ambient tint + drifting pixel snowflakes once room is chilled.
+    //    Around the lit fireplace, radiant heat melts the frost tint and snowflakes.
     if (chillIntensity > 0.01) {
-      ctx.fillStyle = `rgba(140, 210, 255, ${(0.1 * chillIntensity).toFixed(3)})`;
-      ctx.fillRect(0, 0, this.world.width, this.world.height);
+      if (fireplaceLit) {
+        const fp = getFireplaceAnchor();
+        const tintAlpha = 0.1 * chillIntensity;
+        const frostGrad = ctx.createRadialGradient(
+          fp.x,
+          fp.y,
+          72,
+          fp.x,
+          fp.y,
+          FIREPLACE_WARMTH_OUTER_RADIUS + 40,
+        );
+        frostGrad.addColorStop(0, 'rgba(140, 210, 255, 0)');
+        frostGrad.addColorStop(0.55, `rgba(140, 210, 255, ${(tintAlpha * 0.45).toFixed(3)})`);
+        frostGrad.addColorStop(1, `rgba(140, 210, 255, ${tintAlpha.toFixed(3)})`);
+        ctx.fillStyle = frostGrad;
+        ctx.fillRect(0, 0, this.world.width, this.world.height);
+
+        // Cozy warm hearth aura contrasting against the chilly room
+        const flicker = 0.92 + Math.sin(elapsedMs * 0.011) * 0.05 + Math.cos(elapsedMs * 0.019) * 0.03;
+        const warmGrad = ctx.createRadialGradient(
+          fp.x,
+          fp.y - 6,
+          12,
+          fp.x,
+          fp.y,
+          (FIREPLACE_WARMTH_OUTER_RADIUS - 30) * flicker,
+        );
+        warmGrad.addColorStop(0, `rgba(255, 178, 86, ${(0.22 * chillIntensity).toFixed(3)})`);
+        warmGrad.addColorStop(0.55, `rgba(255, 146, 60, ${(0.1 * chillIntensity).toFixed(3)})`);
+        warmGrad.addColorStop(1, 'rgba(255, 130, 48, 0)');
+        ctx.fillStyle = warmGrad;
+        ctx.beginPath();
+        ctx.arc(fp.x, fp.y, (FIREPLACE_WARMTH_OUTER_RADIUS - 30) * flicker, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = `rgba(140, 210, 255, ${(0.1 * chillIntensity).toFixed(3)})`;
+        ctx.fillRect(0, 0, this.world.width, this.world.height);
+      }
 
       const flakeCount = Math.floor(14 + chillIntensity * 22);
-      ctx.fillStyle = `rgba(235, 250, 255, ${(0.35 + chillIntensity * 0.45).toFixed(3)})`;
+      const baseFlakeAlpha = 0.35 + chillIntensity * 0.45;
       for (let i = 0; i < flakeCount; i++) {
         const seedX = (i * 197.3) % this.world.width;
         const speedY = 0.018 + (i % 5) * 0.006;
         const x = (seedX + Math.sin(elapsedMs * 0.0012 + i * 1.7) * 22 + this.world.width) % this.world.width;
         const y = (elapsedMs * speedY + i * 67) % this.world.height;
+        const warmth = fireplaceLit ? getFireplaceWarmthAt({ x, y }, true) : 0;
+        const flakeAlpha = baseFlakeAlpha * (1 - warmth);
+        if (flakeAlpha <= 0.04) continue;
+        ctx.fillStyle = `rgba(235, 250, 255, ${flakeAlpha.toFixed(3)})`;
         const sz = i % 3 === 0 ? 3 : 2;
         ctx.fillRect(Math.round(x), Math.round(y), sz, sz);
       }
@@ -2334,6 +2416,113 @@ export class Renderer {
     }
   }
 
+  private getSeatAnchor(
+    entity: RenderableEntity,
+    seatProp: FurnitureProp,
+  ): { x: number; cushionY: number; showSouthBackrest: boolean } {
+    const { x, y, width } = seatProp.rect;
+    switch (seatProp.kind) {
+      case 'chair_north':
+        return { x: entity.position.x, cushionY: y + 22, showSouthBackrest: false };
+      case 'chair_south':
+        return { x: entity.position.x, cushionY: y + 20, showSouthBackrest: true };
+      case 'chair_west':
+        return { x: x + 22, cushionY: y + 22, showSouthBackrest: false };
+      case 'chair_east':
+        return { x: x + width - 22, cushionY: y + 22, showSouthBackrest: false };
+      case 'sofa_lounge':
+        return { x: entity.position.x, cushionY: y + 36, showSouthBackrest: false };
+      case 'loveseat_east':
+        return { x: entity.position.x, cushionY: y + 35, showSouthBackrest: false };
+      case 'armchair':
+        return { x: x + width * 0.5, cushionY: y + 35, showSouthBackrest: false };
+      case 'bistro_chair': {
+        const isLeft = seatProp.id.endsWith('_l');
+        return {
+          x: x + width * 0.5 + (isLeft ? 2 : -2),
+          cushionY: y + 22,
+          showSouthBackrest: false,
+        };
+      }
+      case 'entry_bench':
+        return { x: entity.position.x, cushionY: y + 21, showSouthBackrest: false };
+      default:
+        return { x: entity.position.x, cushionY: entity.position.y - 6, showSouthBackrest: false };
+    }
+  }
+
+  private drawSeatedLegs(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    hipY: number,
+    facing: RenderableEntity['facing'],
+    role: PlayerRole,
+  ): void {
+    const pants = role === 'birthday_boy' ? '#2c3d59' : '#393230';
+    const pantsLight = role === 'birthday_boy' ? '#3d5478' : '#504643';
+    const pantsDark = role === 'birthday_boy' ? '#1e2a3f' : '#25201f';
+    const boot = '#4c2e1f';
+    const bootDark = '#2d1a11';
+    const outline = '#241813';
+
+    if (facing === 'down') {
+      // Two tucked bent thighs/knees resting forward across the cushion edge, shins dropping slightly down
+      ctx.fillStyle = outline;
+      ctx.fillRect(px - 8, hipY - 1, 7, 7);
+      ctx.fillRect(px + 1, hipY - 1, 7, 7);
+
+      ctx.fillStyle = pants;
+      ctx.fillRect(px - 7, hipY, 5, 5);
+      ctx.fillRect(px + 2, hipY, 5, 5);
+      ctx.fillStyle = pantsLight;
+      ctx.fillRect(px - 6, hipY + 1, 3, 2);
+      ctx.fillRect(px + 3, hipY + 1, 3, 2);
+
+      // Boots dangling neatly over the front edge of the cushion
+      ctx.fillStyle = outline;
+      ctx.fillRect(px - 8, hipY + 5, 7, 4);
+      ctx.fillRect(px + 1, hipY + 5, 7, 4);
+      ctx.fillStyle = boot;
+      ctx.fillRect(px - 7, hipY + 6, 5, 2);
+      ctx.fillStyle = bootDark;
+      ctx.fillRect(px + 2, hipY + 6, 5, 2);
+    } else if (facing === 'up') {
+      // Seated rear/hips resting solidly on the cushion with dark heels tucked slightly underneath
+      ctx.fillStyle = outline;
+      ctx.fillRect(px - 8, hipY - 1, 16, 4);
+      ctx.fillStyle = pantsDark;
+      ctx.fillRect(px - 7, hipY, 14, 2);
+      ctx.fillStyle = bootDark;
+      ctx.fillRect(px - 6, hipY + 2, 4, 2);
+      ctx.fillRect(px + 2, hipY + 2, 4, 2);
+    } else {
+      const dir = facing === 'right' ? 1 : -1;
+      const thighX = dir > 0 ? px - 2 : px - 8;
+      const shinX = dir > 0 ? px + 4 : px - 10;
+      const bootX = dir > 0 ? px + 4 : px - 12;
+
+      // Horizontal bent thigh across the cushion
+      ctx.fillStyle = outline;
+      ctx.fillRect(thighX - 1, hipY - 1, 12, 6);
+      ctx.fillStyle = pants;
+      ctx.fillRect(thighX, hipY, 10, 4);
+      ctx.fillStyle = pantsLight;
+      ctx.fillRect(thighX + (dir > 0 ? 4 : 2), hipY, 4, 2);
+
+      // Shin dropping straight down from knee
+      ctx.fillStyle = outline;
+      ctx.fillRect(shinX - 1, hipY + 3, 7, 5);
+      ctx.fillStyle = pantsDark;
+      ctx.fillRect(shinX, hipY + 3, 5, 4);
+
+      // Boot jutting slightly forward off the seat
+      ctx.fillStyle = outline;
+      ctx.fillRect(bootX - 1, hipY + 6, 9, 4);
+      ctx.fillStyle = boot;
+      ctx.fillRect(bootX, hipY + 7, 7, 2);
+    }
+  }
+
   private drawPlayer(
     ctx: CanvasRenderingContext2D,
     entity: RenderableEntity,
@@ -2343,13 +2532,17 @@ export class Renderer {
     isHitFlashing = false,
     postLightmapOverlays?: Array<(targetCtx: CanvasRenderingContext2D) => void>,
     chillIntensity = 0,
+    fireplaceWarmth = 0,
+    seat: RoomSeat | null = null,
+    seatProp: FurnitureProp | null = null,
   ): void {
     const stunShakeX = entity.isStunned ? Math.sin(elapsedMs * 0.08) * 3 : 0;
     const chillShiverX =
       chillIntensity > 0.05 && entity.connectionStatus === 'connected'
         ? Math.sin(elapsedMs * 0.055 + entity.position.x * 0.13) * (1.4 * chillIntensity)
         : 0;
-    const sitDropY = entity.isSitting ? 4 : 0;
+    const isProperlySeated = Boolean(entity.isSitting && seat && seatProp);
+    const seatAnchor = isProperlySeated && seatProp ? this.getSeatAnchor(entity, seatProp) : null;
     const throwLungeX = isThrowing
       ? entity.facing === 'left'
         ? -4
@@ -2561,8 +2754,10 @@ export class Renderer {
       }
     }
 
-    const baseX = Math.round(entity.position.x + stunShakeX + chillShiverX + throwLungeX);
-    const baseY = Math.round(entity.position.y + sitDropY + throwLungeY);
+    const anchorX = seatAnchor ? seatAnchor.x : entity.position.x;
+    const anchorY = seatAnchor ? seatAnchor.cushionY + 7 : entity.position.y;
+    const baseX = Math.round(anchorX + stunShakeX + chillShiverX + throwLungeX);
+    const baseY = Math.round(anchorY + throwLungeY);
     const px = Math.round(baseX + animOffsetX);
     const py = Math.round(baseY + animOffsetY);
     const isAway = entity.connectionStatus !== 'connected';
@@ -2572,14 +2767,22 @@ export class Renderer {
       ctx.globalAlpha = 0.52;
     }
 
-    // Dynamic shadow shrinks and fades slightly while jumping or hopping high
-    const liftRatio = Math.max(0, Math.min(1, -animOffsetY / 30));
-    const shadowRx = Math.max(6.5, 13 * (1 - liftRatio * 0.45));
-    const shadowRy = Math.max(3, 6 * (1 - liftRatio * 0.45));
-    ctx.fillStyle = `rgba(24, 12, 6, ${(0.38 * (1 - liftRatio * 0.45)).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.ellipse(px, baseY + 2, shadowRx, shadowRy, 0, 0, Math.PI * 2);
-    ctx.fill();
+    if (seatAnchor) {
+      // Compact contact shadow directly on the chair/sofa cushion beneath seated hips
+      ctx.fillStyle = 'rgba(20, 10, 6, 0.34)';
+      ctx.beginPath();
+      ctx.ellipse(px, seatAnchor.cushionY + 2, 10.5, 4.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Dynamic shadow shrinks and fades slightly while jumping or hopping high
+      const liftRatio = Math.max(0, Math.min(1, -animOffsetY / 30));
+      const shadowRx = Math.max(6.5, 13 * (1 - liftRatio * 0.45));
+      const shadowRy = Math.max(3, 6 * (1 - liftRatio * 0.45));
+      ctx.fillStyle = `rgba(24, 12, 6, ${(0.38 * (1 - liftRatio * 0.45)).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.ellipse(px, baseY + 2, shadowRx, shadowRy, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Disco floor spotlight ring under the disco dancer
     if (showDiscoGlow) {
@@ -2596,16 +2799,20 @@ export class Renderer {
     }
 
     if (entity.isLocal && !isAway) {
-      ctx.strokeStyle = 'rgba(255, 224, 130, 0.65)';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = seatAnchor ? 'rgba(255, 224, 130, 0.48)' : 'rgba(255, 224, 130, 0.65)';
+      ctx.lineWidth = seatAnchor ? 1.5 : 2;
       ctx.beginPath();
-      ctx.ellipse(px, baseY + 2, 16, 8, 0, 0, Math.PI * 2);
+      if (seatAnchor) {
+        ctx.ellipse(px, seatAnchor.cushionY + 2, 14, 6.5, 0, 0, Math.PI * 2);
+      } else {
+        ctx.ellipse(px, baseY + 2, 16, 8, 0, 0, Math.PI * 2);
+      }
       ctx.stroke();
     }
 
     const sheet = this.assets.getCharacterSheet(entity.color, entity.role);
     const row = overrideRow !== null ? overrideRow : FACING_TO_ROW[entity.facing];
-    const col = Math.max(0, Math.min(sheet.cols - 1, entity.frameIndex));
+    const col = seatAnchor ? 0 : Math.max(0, Math.min(sheet.cols - 1, entity.frameIndex));
 
     const drawX = Math.round(px - SPRITE_WIDTH * 0.5);
     const drawY = Math.round(py - SPRITE_HEIGHT + 6);
@@ -2652,17 +2859,48 @@ export class Renderer {
       ctx.restore();
     }
 
-    ctx.drawImage(
-      sheet.source,
-      col * sheet.frameWidth,
-      row * sheet.frameHeight,
-      sheet.frameWidth,
-      sheet.frameHeight,
-      drawX,
-      drawY,
-      SPRITE_WIDTH,
-      SPRITE_HEIGHT,
-    );
+    if (seatAnchor) {
+      // Draw upper body through the belt (36px), then crisp bent seated legs & boots on the cushion
+      const upperBodyHeight = 36;
+      ctx.drawImage(
+        sheet.source,
+        col * sheet.frameWidth,
+        row * sheet.frameHeight,
+        sheet.frameWidth,
+        upperBodyHeight,
+        drawX,
+        drawY,
+        SPRITE_WIDTH,
+        upperBodyHeight,
+      );
+      this.drawSeatedLegs(ctx, px, drawY + 35, entity.facing, entity.role);
+
+      // For south-facing dining chairs, place the low wooden backrest rail lightly in front
+      // of the lower back/hips so the player feels nestled inside the chair with head & torso clear above.
+      if (seatAnchor.showSouthBackrest && seatProp) {
+        const rx = seatProp.rect.x;
+        const ry = seatProp.rect.y + seatProp.rect.height - 13;
+        const rw = seatProp.rect.width;
+        ctx.fillStyle = '#3b2216';
+        ctx.fillRect(rx + 2, ry - 1, rw - 4, 11);
+        ctx.fillStyle = '#6c422a';
+        ctx.fillRect(rx + 2, ry, rw - 4, 9);
+        ctx.fillStyle = '#8b5739';
+        ctx.fillRect(rx + 5, ry + 1, rw - 10, 3);
+      }
+    } else {
+      ctx.drawImage(
+        sheet.source,
+        col * sheet.frameWidth,
+        row * sheet.frameHeight,
+        sheet.frameWidth,
+        sheet.frameHeight,
+        drawX,
+        drawY,
+        SPRITE_WIDTH,
+        SPRITE_HEIGHT,
+      );
+    }
 
     if (isHitFlashing || entity.isStunned) {
       ctx.fillStyle = 'rgba(255, 250, 235, 0.55)';
@@ -2683,6 +2921,19 @@ export class Renderer {
         ctx.beginPath();
         ctx.arc(bx, by, 2.2 + puffPhase * 2.5, 0, Math.PI * 2);
         ctx.fill();
+      }
+    }
+
+    // Cozy warm amber sheen & soft rising warmth motes when warming up near the lit fireplace
+    if (fireplaceWarmth > 0.12 && !isAway) {
+      ctx.fillStyle = `rgba(255, 190, 95, ${(0.14 * fireplaceWarmth).toFixed(3)})`;
+      ctx.fillRect(drawX + 5, drawY + 10, SPRITE_WIDTH - 10, SPRITE_HEIGHT - 18);
+      for (let i = 0; i < 2; i++) {
+        const wPhase = ((elapsedMs * 0.0014 + i * 0.5 + entity.position.x * 0.017) % 1);
+        const wx = px + Math.sin(elapsedMs * 0.004 + i * 2.3) * 8 + (i === 0 ? -5 : 5);
+        const wy = drawY + 26 - wPhase * 24;
+        ctx.fillStyle = `rgba(255, 214, 128, ${((1 - wPhase) * 0.75 * fireplaceWarmth).toFixed(3)})`;
+        ctx.fillRect(Math.round(wx), Math.round(wy), 2, 2);
       }
     }
 

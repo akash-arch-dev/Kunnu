@@ -133,6 +133,11 @@ export function App() {
     sfxVolume: 0.75,
     muted: false,
   });
+  const [localChill, setLocalChill] = useState({
+    effectiveChill: 0,
+    warmingByFire: false,
+    fridgeChillActive: false,
+  });
 
   const [isKunuRoute] = useState<boolean>(() => isBirthdayBoyInviteRoute());
   const kunuAutoJoinAttemptedRef = useRef(false);
@@ -182,6 +187,7 @@ export function App() {
       onAudioSettingsChange: (settings) => setAudioSettings(settings),
       onJoinableDanceChange: (invite) => setJoinableDance(invite),
       onActiveDanceChange: (emote) => setActiveDance(emote),
+      onLocalChillChange: (info) => setLocalChill(info),
     });
 
     controllerRef.current = controller;
@@ -479,27 +485,46 @@ export function App() {
             </div>
           )}
 
-          {/* Non-blocking icy frost vignette & badge when the fridge is left open >= 20s */}
-          {isInGame && (snapshot.ambiance?.chillIntensity ?? 0) > 0.01 && (
+          {/* Non-blocking icy frost vignette & badge when the fridge is left open >= 20s; fades near the lit fireplace */}
+          {isInGame && (localChill.effectiveChill > 0.01 || localChill.fridgeChillActive) && (
             <>
-              <div
-                aria-hidden="true"
-                data-testid="fridge-chill-overlay"
-                className="pointer-events-none fixed inset-0 z-10 transition-opacity duration-500"
-                style={{
-                  opacity: Math.min(1, snapshot.ambiance?.chillIntensity ?? 0),
-                  boxShadow:
-                    'inset 0 0 110px rgba(155, 222, 255, 0.55), inset 0 0 28px rgba(215, 244, 255, 0.65)',
-                }}
-              />
-              {snapshot.ambiance?.fridgeChillActive && (
+              {localChill.effectiveChill > 0.01 && (
+                <div
+                  aria-hidden="true"
+                  data-testid="fridge-chill-overlay"
+                  className="pointer-events-none fixed inset-0 z-10 transition-opacity duration-300"
+                  style={{
+                    opacity: Math.min(1, localChill.effectiveChill),
+                    boxShadow:
+                      'inset 0 0 110px rgba(155, 222, 255, 0.55), inset 0 0 28px rgba(215, 244, 255, 0.65)',
+                  }}
+                />
+              )}
+              {localChill.fridgeChillActive && (
                 <div
                   role="status"
                   data-testid="fridge-chill-badge"
-                  className="pointer-events-none absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-[#a8e2ff]/85 bg-[#123047]/88 px-3 py-1 text-[11px] font-semibold text-[#e6f7ff] shadow-lg backdrop-blur-sm"
+                  className={`pointer-events-none absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-lg backdrop-blur-sm transition-colors duration-300 ${
+                    localChill.warmingByFire
+                      ? 'border-[#ffcf78]/85 bg-[#4a2610]/88 text-[#fff0d4]'
+                      : 'border-[#a8e2ff]/85 bg-[#123047]/88 text-[#e6f7ff]'
+                  }`}
                 >
-                  <Snowflake className="h-3.5 w-3.5 animate-pulse text-[#9be0ff]" aria-hidden="true" />
-                  <span>Fridge left open — getting chilly!</span>
+                  {localChill.warmingByFire ? (
+                    <>
+                      <Flame className="h-3.5 w-3.5 text-[#ffb854]" aria-hidden="true" />
+                      <span>
+                        {localChill.effectiveChill <= 0.05
+                          ? 'Cozy by the fire'
+                          : 'Warming up by the fire'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Snowflake className="h-3.5 w-3.5 animate-pulse text-[#9be0ff]" aria-hidden="true" />
+                      <span>Fridge left open — getting chilly!</span>
+                    </>
+                  )}
                 </div>
               )}
             </>

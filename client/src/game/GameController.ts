@@ -5,6 +5,8 @@ import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
   getBanquetCandleAnchors,
+  getEffectiveChillIntensity,
+  getFireplaceWarmthAt,
   isRoomInCompleteDarkness,
   type CandleTargetId,
   type DjAction,
@@ -65,6 +67,11 @@ export interface GameControllerCallbacks {
   onAudioSettingsChange: (settings: AudioSettings) => void;
   onJoinableDanceChange?: (invite: JoinableDanceInvite | null) => void;
   onActiveDanceChange?: (emote: PartyEmote | null) => void;
+  onLocalChillChange?: (info: {
+    effectiveChill: number;
+    warmingByFire: boolean;
+    fridgeChillActive: boolean;
+  }) => void;
 }
 
 /**
@@ -107,6 +114,10 @@ export class GameController {
   private canvasPointerCleanup: (() => void) | null = null;
   private readonly throwAnimByPlayer = new Map<string, number>();
   private readonly hitFlashByPlayer = new Map<string, number>();
+  private smoothedLocalChill = 0;
+  private lastReportedLocalChill = -1;
+  private lastReportedWarmingByFire = false;
+  private lastReportedChillActive = false;
 
   constructor(callbacks: GameControllerCallbacks) {
     this.callbacks = callbacks;
@@ -1010,6 +1021,15 @@ export class GameController {
     this.callbacks.onJoinableDanceChange?.(null);
     this.lastActiveDance = null;
     this.callbacks.onActiveDanceChange?.(null);
+    this.smoothedLocalChill = 0;
+    this.lastReportedLocalChill = -1;
+    this.lastReportedWarmingByFire = false;
+    this.lastReportedChillActive = false;
+    this.callbacks.onLocalChillChange?.({
+      effectiveChill: 0,
+      warmingByFire: false,
+      fridgeChillActive: false,
+    });
     this.finaleUntil = 0;
     this.cakeAim = null;
     this.canvasAimPointerId = null;
@@ -1269,6 +1289,41 @@ export class GameController {
     const elig = this.inRoom
       ? computeInteractionEligibility(this.latestSnapshot, this.localPlayerId)
       : null;
+
+    // Smoothly fade the local player's icy frost screen vignette near the lit fireplace.
+    const ambiance = this.latestSnapshot?.ambiance ?? null;
+    const baseChill = this.inRoom ? (ambiance?.chillIntensity ?? 0) : 0;
+    const fridgeChillActive = this.inRoom && Boolean(ambiance?.fridgeChillActive);
+    const fireplaceLit = ambiance ? ambiance.fireplaceLit : true;
+    const localPos = this.inRoom ? this.entityManager.getLocalPosition() : null;
+    const targetLocalChill =
+      localPos && baseChill > 0
+        ? getEffectiveChillIntensity(baseChill, localPos, fireplaceLit)
+        : baseChill;
+    const chillLerp = Math.min(1, Math.max(0.04, dtMs / 380));
+    this.smoothedLocalChill += (targetLocalChill - this.smoothedLocalChill) * chillLerp;
+    if (Math.abs(this.smoothedLocalChill - targetLocalChill) < 0.005) {
+      this.smoothedLocalChill = targetLocalChill;
+    }
+    const localWarmth =
+      localPos && baseChill > 0.05 ? getFireplaceWarmthAt(localPos, fireplaceLit) : 0;
+    const warmingByFire = fridgeChillActive && localWarmth > 0.12;
+    const roundedLocalChill = Math.round(this.smoothedLocalChill * 100) / 100;
+    if (
+      Math.abs(roundedLocalChill - this.lastReportedLocalChill) >= 0.02 ||
+      (roundedLocalChill === 0 && this.lastReportedLocalChill !== 0) ||
+      warmingByFire !== this.lastReportedWarmingByFire ||
+      fridgeChillActive !== this.lastReportedChillActive
+    ) {
+      this.lastReportedLocalChill = roundedLocalChill;
+      this.lastReportedWarmingByFire = warmingByFire;
+      this.lastReportedChillActive = fridgeChillActive;
+      this.callbacks.onLocalChillChange?.({
+        effectiveChill: roundedLocalChill,
+        warmingByFire,
+        fridgeChillActive,
+      });
+    }
 
     this.renderer.render(
       this.ctx,

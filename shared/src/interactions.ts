@@ -1,4 +1,6 @@
 import {
+  FIREPLACE_WARMTH_INNER_RADIUS,
+  FIREPLACE_WARMTH_OUTER_RADIUS,
   INTERACTION_RANGE_CANDLES,
   INTERACTION_RANGE_FIREPLACE,
   INTERACTION_RANGE_FRIDGE,
@@ -86,6 +88,45 @@ export function isNearFireplace(
   maxRange: number = INTERACTION_RANGE_FIREPLACE,
 ): boolean {
   return isWithinRange(pos, getFireplaceAnchor(), maxRange);
+}
+
+/**
+ * Returns a smooth 0..1 warmth factor around the lit fireplace.
+ * Inside FIREPLACE_WARMTH_INNER_RADIUS warmth is 1 (full thaw);
+ * beyond FIREPLACE_WARMTH_OUTER_RADIUS warmth is 0.
+ */
+export function getFireplaceWarmthAt(pos: Vec2, fireplaceLit: boolean): number {
+  if (!fireplaceLit) {
+    return 0;
+  }
+  const dist = distanceBetween(pos, getFireplaceAnchor());
+  if (dist <= FIREPLACE_WARMTH_INNER_RADIUS) {
+    return 1;
+  }
+  if (dist >= FIREPLACE_WARMTH_OUTER_RADIUS) {
+    return 0;
+  }
+  const t =
+    1 -
+    (dist - FIREPLACE_WARMTH_INNER_RADIUS) /
+      (FIREPLACE_WARMTH_OUTER_RADIUS - FIREPLACE_WARMTH_INNER_RADIUS);
+  // Smoothstep for natural radiant heat falloff.
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Returns the local chill intensity at a position after accounting for fireplace warmth.
+ */
+export function getEffectiveChillIntensity(
+  baseChillIntensity: number,
+  pos: Vec2,
+  fireplaceLit: boolean,
+): number {
+  if (baseChillIntensity <= 0) {
+    return 0;
+  }
+  const warmth = getFireplaceWarmthAt(pos, fireplaceLit);
+  return Math.max(0, Math.min(1, baseChillIntensity * (1 - warmth)));
 }
 
 export function getBanquetCandleAnchors(): Vec2[] {

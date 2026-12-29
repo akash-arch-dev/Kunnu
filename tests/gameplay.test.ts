@@ -11,6 +11,8 @@ import {
   EFFECT_CAKE_HIT,
   EFFECT_CAKE_SMEARED,
   EFFECT_CAKE_STUNNED,
+  FIREPLACE_WARMTH_INNER_RADIUS,
+  FIREPLACE_WARMTH_OUTER_RADIUS,
   FRIDGE_CHILL_DELAY_MS,
   ITEM_TYPE_CAKE_SLICE,
   ITEM_TYPE_FRESH_CAKE,
@@ -19,7 +21,9 @@ import {
   PLAYABLE_BOUNDS,
   PLAYER_COLLIDER_RADIUS,
   getBanquetCandleAnchors,
+  getEffectiveChillIntensity,
   getFireplaceAnchor,
+  getFireplaceWarmthAt,
   getFridgeAnchor,
   getRoomSeats,
   getWindowAnchor,
@@ -954,5 +958,30 @@ describe('Birthday Party Room v0.2/v0.3/v1.0 gameplay systems', () => {
     const frSnap = manager.getRoomSnapshot(code)!.players.find((p) => p.id === fr.data.playerId)!;
     expect(frSnap.seatId).toBeNull();
     expect(frSnap.isSitting).toBe(false);
+  });
+
+  it('fades chilling effect smoothly around the lit fireplace and gives no warmth when unlit', () => {
+    const fp = getFireplaceAnchor();
+    const nearPos = { x: fp.x, y: fp.y + 40 };
+    const midDist = (FIREPLACE_WARMTH_INNER_RADIUS + FIREPLACE_WARMTH_OUTER_RADIUS) * 0.5;
+    const midPos = { x: fp.x, y: fp.y + midDist };
+    const farPos = { x: fp.x, y: fp.y + FIREPLACE_WARMTH_OUTER_RADIUS + 40 };
+
+    expect(getFireplaceWarmthAt(nearPos, true)).toBe(1);
+    expect(getEffectiveChillIntensity(1, nearPos, true)).toBe(0);
+
+    const midWarmth = getFireplaceWarmthAt(midPos, true);
+    expect(midWarmth).toBeGreaterThan(0);
+    expect(midWarmth).toBeLessThan(1);
+    const midChill = getEffectiveChillIntensity(0.8, midPos, true);
+    expect(midChill).toBeGreaterThan(0);
+    expect(midChill).toBeLessThan(0.8);
+
+    expect(getFireplaceWarmthAt(farPos, true)).toBe(0);
+    expect(getEffectiveChillIntensity(0.9, farPos, true)).toBeCloseTo(0.9);
+
+    // Unlit fireplace provides no warmth anywhere
+    expect(getFireplaceWarmthAt(nearPos, false)).toBe(0);
+    expect(getEffectiveChillIntensity(1, nearPos, false)).toBe(1);
   });
 });
